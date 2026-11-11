@@ -76,6 +76,7 @@ export class SurvivalWorld {
   private floorMaterial!: THREE.MeshStandardMaterial | THREE.MeshBasicMaterial; private mapPhase = -1;
   private sectorLamps?: THREE.InstancedMesh;
   private reactorCore?: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
+  private landmarkLights: THREE.PointLight[] = [];
   private disposed = false;
   private readonly cameraOffset: typeof COLONY_CAMERA;
   readonly groundProjection: number;
@@ -130,10 +131,14 @@ export class SurvivalWorld {
         else this.geometries.add(resource);
       });
       const visorGeometry = this.geo(new THREE.BoxGeometry(1, 1, 1));
+      const helmetGeometry = this.geo(new THREE.SphereGeometry(1, 12, 8));
       const visorPaint = this.mat(new THREE.MeshBasicMaterial({ color: 0x7ff5ff, toneMapped: false }));
-      this.marineViews.forEach(view => {
+      this.marineViews.forEach((view, player) => {
         const paint = this.mat(parts[0].material.clone());
         paint.toneMapped = false;
+        const armorPaint = this.mat(new THREE.MeshBasicMaterial({ color: player ? 0xdca064 : 0xf47b2a, toneMapped: false }));
+        const shadowPaint = this.mat(new THREE.MeshBasicMaterial({ color: 0x352b3d, toneMapped: false }));
+        const trimPaint = this.mat(new THREE.MeshBasicMaterial({ color: player ? 0xffd39b : 0xffb45e, toneMapped: false }));
         const [armor, leftLeg, rightLeg, rifle] = parts.map(part => {
           const model = part.clone();
           model.material = paint;
@@ -146,7 +151,20 @@ export class SurvivalWorld {
         view.gun.add(rifle);
         view.armor = armor;
         view.legs = [leftLeg, rightLeg];
+        // The painted GLB remains the authored base. These low-cost volumes split
+        // helmet, shoulders, chest and backpack into a readable firing silhouette.
+        this.mesh(helmetGeometry, armorPaint, armor, 0, 1.58, .06, .39, .32, .36);
+        this.mesh(visorGeometry, shadowPaint, armor, 0, 1.49, -.34, .44, .31, .16);
+        for (const side of [-1, 1]) {
+          this.mesh(helmetGeometry, armorPaint, armor, side * .48, 1.08, .01, .28, .2, .31);
+          this.mesh(visorGeometry, shadowPaint, armor, side * .42, .77, -.06, .19, .38, .24);
+        }
+        this.mesh(visorGeometry, armorPaint, armor, 0, 1.04, .04, .46, .48, .3);
+        this.mesh(visorGeometry, trimPaint, armor, 0, 1.09, .36, .3, .24, .055);
+        this.mesh(visorGeometry, shadowPaint, armor, 0, 1.05, -.37, .42, .43, .18);
         view.visor = this.mesh(visorGeometry, visorPaint, armor, 0, 1.76, .45, .31, .105, .055);
+        this.mesh(visorGeometry, shadowPaint, view.gun, .13, 1.28, .8, .19, .16, .67);
+        this.mesh(visorGeometry, trimPaint, view.gun, .13, 1.31, 1.31, .14, .1, .35);
         view.muzzle?.position.set(.13, 1.28, 1.55);
       });
       invalidate?.();
@@ -212,7 +230,10 @@ export class SurvivalWorld {
     const map = new THREE.CanvasTexture(canvas);
     map.colorSpace = THREE.SRGBColorSpace;
     this.textures.add(map);
-    return this.mat(new THREE.MeshBasicMaterial({ map, toneMapped: false }));
+    return this.mat(new THREE.MeshStandardMaterial({
+      map, color: 0xffffff, roughness: .9, metalness: .08,
+      emissive: 0x170f20, emissiveIntensity: .13,
+    }));
   }
   private buildColonyCover(box: THREE.BoxGeometry, coil: THREE.TorusGeometry, dark: THREE.Material) {
     const copper = this.standard(0xa97958), violet = this.standard(0x674575), steel = this.standard(0x606578);
@@ -277,6 +298,8 @@ export class SurvivalWorld {
           }
           this.mesh(box, copper, machine, dx * r * .7, 2.21, dz * r * .7, r * .08, .08, r * .12).rotation.y = -angle;
         }
+        const glow = new THREE.PointLight(0xff8a35, this.reduced ? 10 : 16, 13, 1.75);
+        glow.position.set(x, 3.4, z); this.landmarkLights.push(glow); this.scene.add(glow);
       } else if (kind === 'coolant') {
         machine.scale.y = 1.55;
         this.mesh(plate, dark, machine, 0, .12, 0, r * 1.57, .24, r * 1.15);
@@ -321,6 +344,8 @@ export class SurvivalWorld {
             this.mesh(box, copper, machine, offset * r, .27, end * r * .558, r * .06, .16, .022).rotation.z = end * -.36;
           }
         }
+        const glow = new THREE.PointLight(0x52e7df, this.reduced ? 7 : 11, 10, 1.8);
+        glow.position.set(x, 2.6, z); this.landmarkLights.push(glow); this.scene.add(glow);
         for (const stripe of [-1, 0, 1]) {
           this.mesh(box, orchid, machine, stripe * r * .18, 1.387, 0, r * .068, .018, r * .29).rotation.y = .55;
         }
@@ -356,8 +381,8 @@ export class SurvivalWorld {
     const arcade = this.arena.id === 'colony';
     this.scene.background = new THREE.Color(arcade ? 0x1d1828 : 0x03090f);
     this.scene.fog = new THREE.FogExp2(arcade ? 0x272033 : 0x06111a, arcade ? .004 : .008);
-    this.scene.add(new THREE.HemisphereLight(arcade ? 0xffe7d9 : 0xa9c9d7, arcade ? 0x705871 : 0x202a24, arcade ? 1.35 : 1.6));
-    const key = new THREE.DirectionalLight(arcade ? 0xffebda : 0xc2e4f5, arcade ? 3.05 : 2.6); key.position.set(-12, 30, 9); this.scene.add(key, this.torch, this.flash);
+    this.scene.add(new THREE.HemisphereLight(arcade ? 0xffe7d9 : 0xa9c9d7, arcade ? 0x46394f : 0x202a24, arcade ? .92 : 1.6));
+    const key = new THREE.DirectionalLight(arcade ? 0xffebda : 0xc2e4f5, arcade ? 2.45 : 2.6); key.position.set(-12, 30, 9); this.scene.add(key, this.torch, this.flash);
     const box = this.geo(new THREE.BoxGeometry(1, 1, 1)), sphere = this.geo(new THREE.SphereGeometry(1, 10, 7));
     const shell = this.standard(0xffffff), olive = this.standard(arcade ? 0x62515a : 0x5d6733), metal = this.standard(arcade ? 0x575064 : 0x3b4c49), dark = this.standard(arcade ? 0x2a2238 : 0x17221b);
     const cyan = this.standard(0x88e7ff, 0x00bfff, .8), amber = this.standard(0xffc86c, 0xff6313, 1);
@@ -434,12 +459,17 @@ export class SurvivalWorld {
     }
     this.finish(contamination, 18); this.finish(roots, 48); this.finish(eggs, 24, true);
     this.contamination = contamination; this.roots = roots; this.eggs = eggs;
-    this.contact = this.pool(this.geo(new THREE.CircleGeometry(1, 24)), this.mat(new THREE.MeshBasicMaterial({ color: 0x020709, transparent: true, opacity: .4, depthWrite: false })), (arcade ? 0 : this.arena.obstacles.length) + 2);
+    this.contact = this.pool(this.geo(new THREE.CircleGeometry(1, 24)), this.mat(new THREE.MeshBasicMaterial({ color: 0x020709, transparent: true, opacity: .4, depthWrite: false })), this.arena.obstacles.length + 2);
     const steamGeometry = this.geo(new THREE.BufferGeometry()); steamGeometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(32 * 3), 3));
     this.steam = new THREE.Points(steamGeometry, this.mat(new THREE.PointsMaterial({ color: 0x92c1c7, size: .55, transparent: true, opacity: .12, depthWrite: false, sizeAttenuation: true }))); this.steam.frustumCulled = false; this.scene.add(this.steam);
     const coil = this.geo(new THREE.TorusGeometry(1, .045, 5, 28));
     if (arcade) {
       this.buildColonyCover(box, coil, dark);
+      let contactCount = 0;
+      for (const o of this.arena.obstacles) {
+        this.instance(this.contact, contactCount++, o.x + .16, .012, o.z + .28, o.radius * 1.34, o.radius * .82, o.radius * 1.34, 0, -Math.PI / 2);
+      }
+      this.finish(this.contact, contactCount);
     } else {
       const pedestal = this.geo(new THREE.CylinderGeometry(1, 1, 1, 16));
       const casing = this.standard(0x67777b), machinery = this.standard(0x28383c), wiring = this.standard(0x7eb9ac, 0x187d75, .35);
@@ -650,7 +680,11 @@ export class SurvivalWorld {
       if (!p) { view.flame.visible = view.shock.visible = false; if (view.muzzle) view.muzzle.visible = false; return; }
       const follow = p.health > 0 ? p : s.nearestPlayer(p.x, p.z), frame = this.frames[i], camera = this.cameras[i];
       const maxX = Math.max(0, this.arena.wall - frame.width / 2), maxZ = this.cameraTravelZ(frame.height);
-      const targetX = Math.max(-maxX, Math.min(maxX, follow.x)), targetZ = Math.max(-maxZ, Math.min(maxZ, follow.z));
+      const compositionX = arcade && s.players.length === 1 ? follow.x * .88 : follow.x;
+      // Lead the solo frame toward the reactor/coolant horizon. The marine still
+      // remains inside the safe projection at both arena edges.
+      const compositionZ = arcade && s.players.length === 1 ? follow.z * .72 - .9 : follow.z;
+      const targetX = Math.max(-maxX, Math.min(maxX, compositionX)), targetZ = Math.max(-maxZ, Math.min(maxZ, compositionZ));
       frame.follow.lerp(this.followTarget.set(targetX, targetZ), this.reduced ? 1 : 1 - Math.exp(-dt * 9));
       const shake = !this.reduced && p.invulnerable > .45 ? Math.sin(t * 91) * .06 : 0;
       camera.position.set(frame.follow.x + shake, this.cameraOffset.rise, frame.follow.y + this.cameraOffset.setback);
@@ -712,9 +746,9 @@ export class SurvivalWorld {
       // Read the authoritative attack timer; the pose faces the same locked aim as the shot.
       const charge = spitterWindup ? (this.reduced ? 1 : Math.max(.25, 1 - e.warning / .9)) : 0;
       const swell = pulse + charge * .33;
-      part(this.body, count, 0, .58 + bob, -.42, acid ? 1.02 * swell : mantis ? .53 : skitter ? .58 : .79, acid ? .8 + charge * .22 : skitter ? (arcade ? .51 : .4) : .56, mantis ? 1.2 : skitter ? .78 : .92, twist);
+      part(this.body, count, 0, .58 + bob, -.42, acid ? 1.02 * swell : mantis ? .53 : skitter ? (arcade ? .72 : .58) : .79, acid ? .8 + charge * .22 : skitter ? (arcade ? .43 : .4) : .56, mantis ? 1.2 : skitter ? (arcade ? .88 : .78) : .92, twist);
       this.body.setColorAt(count, this.color.setHex(color));
-      part(this.thoraxes, count, 0, .5 + bob * .7, .46, mantis ? .3 : skitter ? .36 : .5, mantis ? .4 : skitter ? .3 : .4, mantis ? .88 : skitter ? .46 : .55, -twist * .8);
+      part(this.thoraxes, count, 0, .5 + bob * .7, .46, mantis ? .3 : skitter ? (arcade ? .43 : .36) : .5, mantis ? .4 : skitter ? .3 : .4, mantis ? .88 : skitter ? (arcade ? .55 : .46) : .55, -twist * .8);
       this.thoraxes.setColorAt(count, this.color.setHex(flash ? 0xfff3d3 : beetle ? 0x351522 : acid ? 0x17452c : mantis ? 0x3d1437 : skitter ? (arcade ? 0x3e1c33 : 0x542314) : 0x3e2524));
       part(this.heads, count, 0, .57 + bob * 1.15, 1.02, mantis ? .7 : skitter ? .36 : .48, mantis ? .36 : skitter ? .27 : .36, mantis ? .3 : skitter ? .34 : .48, -twist);
       this.heads.setColorAt(count, this.color.setHex(flash ? 0xffffff : beetle ? 0x8e2842 : acid ? 0x58b83d : mantis ? 0xc23567 : skitter ? (arcade ? 0xb64151 : 0xc06b31) : 0xa64f38));
@@ -743,10 +777,10 @@ export class SurvivalWorld {
         part(this.feelers, fc++, side * (beetle ? .48 : .28), .4, beetle ? 1.65 : 1.48, beetle ? .17 : .09, .13, beetle ? .85 : .35, -side * .36);
         part(this.feelers, fc++, side * (beetle ? .35 : .23), .4, beetle ? 2.23 : 1.72, .075, .12, beetle ? .36 : .15, side * .8);
         if (arcade && skitter) {
-          part(this.elytra, shellCount, side * .26, .66 + bob, -.43, .35, .49, .79, side * -.1);
+          part(this.elytra, shellCount, side * .31, .64 + bob, -.43, .43, .42, .88, side * -.08);
           this.elytra.setColorAt(shellCount++, this.color.setHex(flash ? 0xfff3d3 : 0xb43950));
           if (!flash && this.shellSeams) {
-            part(this.shellSeams, seamCount++, side * .24, .66 + bob, -.34, .352, .494, .045, side * -.1);
+            part(this.shellSeams, seamCount++, side * .29, .64 + bob, -.34, .432, .424, .05, side * -.08);
           }
         } else if (beetle) {
           part(this.elytra, shellCount, side * .38, .7, -.37, .46, .62, 1.06);
@@ -769,14 +803,15 @@ export class SurvivalWorld {
         const side = j % 2 ? 1 : -1, row = Math.floor(j / 2) - 1;
         const gait = this.reduced ? 0 : Math.sin(t * (e.kind === 'carapace' ? 5 : 13) + j * 2 + e.id) * .17;
         const claw = mantis && row === 1;
-        const lx = side * r * (claw ? .85 : 1), lz = row * r * (claw ? 1.3 : .7) + gait;
+        const legReach = arcade && skitter ? .79 : 1;
+        const lx = side * r * (claw ? .85 : legReach), lz = row * r * (claw ? 1.3 : (arcade && skitter ? .58 : .7)) + gait;
         const x = e.x + cos * lx + sin * lz, z = e.z - sin * lx + cos * lz;
         if (arcade) {
           const hipX = side * r * .39, hipZ = row * r * .49;
           const kneeY = r * (claw ? .91 : .52), hipY = r * .42;
-          const footX = lx + side * r * .48, footZ = lz + row * r * .32;
+          const footX = lx + side * r * (skitter ? .32 : .48), footZ = lz + row * r * (skitter ? .25 : .32);
           this.colonyLegSegment(lc++, e.x, e.z, cos, sin, (hipX + lx) / 2, (hipY + kneeY) / 2, (hipZ + lz) / 2,
-            lx - hipX, kneeY - hipY, lz - hipZ, r * (claw ? .24 : .19));
+            lx - hipX, kneeY - hipY, lz - hipZ, r * (claw ? .24 : skitter ? .22 : .19));
           this.colonyLegSegment(lc++, e.x, e.z, cos, sin, (lx + footX) / 2, (kneeY + r * .08) / 2, (lz + footZ) / 2,
             footX - lx, r * .08 - kneeY, footZ - lz, r * .13);
           continue;

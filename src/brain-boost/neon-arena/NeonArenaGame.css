@@ -390,13 +390,13 @@
 
 .na-game--immersive { position: relative; }
 .na-game--immersive .na-toolbar[data-combat=true] {
-  --na-strip-height: clamp(48px, 6.5dvh, 76px);
+  --na-strip-height: clamp(44px, 6.2dvh, 64px);
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
   align-items: center;
   min-height: var(--na-strip-height);
-  gap: clamp(7px, 1.6vw, 28px);
-  padding: 2px clamp(6px, 1.2vw, 20px);
+  gap: clamp(6px, 1.1vw, 18px);
+  padding: 2px clamp(6px, .85vw, 14px);
   background: linear-gradient(110deg, #2b1c2f, #1c1626 72%);
   box-sizing: border-box;
   z-index: 3;
@@ -404,7 +404,7 @@
 .na-toolbar[data-combat=true] .na-wordmark {
   display: flex;
   align-items: center;
-  min-height: 36px;
+  min-height: 32px;
   gap: clamp(6px, .9vw, 14px);
   padding-inline: clamp(5px, .8vw, 14px);
   border: 1px solid #9d708d80;
@@ -412,7 +412,7 @@
   white-space: nowrap;
 }
 .na-toolbar[data-combat=true] .na-wordmark b {
-  font-size: clamp(12px, 1.6vw, 25px);
+  font-size: clamp(12px, 1.35vw, 21px);
   letter-spacing: .045em;
 }
 .na-toolbar[data-combat=true] .na-wordmark small {
@@ -426,12 +426,12 @@
 .na-toolbar[data-combat=true] .na-hud {
   display: grid;
   grid-template-columns: max-content max-content minmax(0, 1fr) max-content auto;
-  gap: clamp(4px, 1.45vw, 22px);
+  gap: clamp(4px, .9vw, 14px);
   min-width: 0;
 }
 .na-toolbar[data-combat=true] .na-hud-sector {
   order: 0;
-  font-size: clamp(9px, 1.07vw, 17px);
+  font-size: clamp(9px, .92vw, 15px);
   letter-spacing: .06em;
   text-transform: uppercase;
   white-space: nowrap;
@@ -440,11 +440,11 @@
   display: flex;
   align-items: center;
   gap: clamp(4px, .6vw, 10px);
-  padding: 3px clamp(4px, .9vw, 14px);
+  padding: 2px clamp(4px, .7vw, 11px);
   min-width: 0;
 }
 .na-toolbar[data-combat=true] .na-hud-stat b,
-.na-toolbar[data-combat=true] .na-health-number b { font-size: clamp(12px, 1.45vw, 22px); }
+.na-toolbar[data-combat=true] .na-health-number b { font-size: clamp(12px, 1.18vw, 19px); }
 .na-toolbar[data-combat=true] .na-hud-wave small {
   font-size: clamp(8px, .98vw, 15px);
   color: #eac3ad;
@@ -452,7 +452,7 @@
 }
 .na-toolbar[data-combat=true] .na-hud-score svg { display: block; fill: var(--na-peach); color: var(--na-peach); }
 .na-toolbar[data-combat=true] .na-hud-score small { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-.na-toolbar[data-combat=true] .na-health { max-width: 350px; }
+.na-toolbar[data-combat=true] .na-health { max-width: 300px; min-height: 32px; }
 .na-toolbar[data-combat=true] .na-health .na-meter { height: clamp(4px, 1.15dvh, 12px); border-radius: 6px; }
 .na-toolbar[data-combat=true] .na-health:not(.na-critical) .na-meter i { background: #ffbd8c; }
 .na-game--immersive .na-director { display: none; }
