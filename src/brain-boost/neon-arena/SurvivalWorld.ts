@@ -271,7 +271,10 @@ export class SurvivalWorld {
         }));
         const art = new THREE.Sprite(material);
         art.center.set(.5, .08);
-        art.scale.set(2.12 * this.textureAspect(marine), 2.12, 1);
+        // The illustrated marine must read before the floor detail at gameplay
+        // distance.  The former 2.12-unit card was only about five percent of
+        // a landscape frame and became a thumbnail on real phones.
+        art.scale.set(3.02 * this.textureAspect(marine), 3.02, 1);
         art.renderOrder = 4;
         this.scene.add(art);
         view.art = art;
@@ -284,6 +287,10 @@ export class SurvivalWorld {
     if (reactor && coolant && freight) {
       const propTextures = { reactor, coolant, freight };
       this.scene.traverse(node => { if (node.name === 'colony-cover') node.visible = false; });
+      // The animated procedural reactor core was intentionally excluded from
+      // the merged cover.  Once the illustrated landmark is present it must be
+      // hidden too, otherwise its cyan cylinder punches through the sprite.
+      if (this.reactorCore) this.reactorCore.visible = false;
       for (const obstacle of this.arena.obstacles) {
         const kind = obstacle.kind;
         if (!kind) continue;
@@ -745,7 +752,13 @@ export class SurvivalWorld {
       const aspect = rect.width / rect.height, frame = this.frames[i], camera = this.cameras[i];
       if (this.arena.id === 'colony') {
         const maxWidth = count === 2 ? 29 : 40;
-        const desiredWidth = Math.max(count === 2 ? 19 : 23, aspect * (count === 2 ? 23 : 29));
+        // Preserve the open 16:9 composition, but do not use the same world
+        // width for a near-square mobile viewport.  A narrower portrait frame
+        // keeps the marine, attacks and pickups legible instead of revealing
+        // almost the entire 50x50 arena at once.
+        const desiredWidth = count === 2
+          ? Math.max(19, aspect * 23)
+          : Math.max(22, aspect * 18.5);
         const maxHeight = this.arena.floorSize * this.groundProjection;
         frame.width = Math.min(desiredWidth, maxWidth, maxHeight * aspect);
       } else {
@@ -906,7 +919,10 @@ export class SurvivalWorld {
         const pool = artPool;
         const index = acid ? spitterArtCount++ : skitterArtCount++;
         const base = e.radius * scale;
-        const height = base * (e.boss ? 2.18 : acid ? 2.25 : beetle ? 2.02 : 2.2);
+        // Gameplay radii remain authoritative.  Only the illustrated card is
+        // enlarged so a skitter is roughly two thirds of the marine silhouette
+        // and a spitter reads immediately by its green sac.
+        const height = base * (e.boss ? 4.35 : acid ? 4.55 : beetle ? 4.1 : 4.3);
         const aspect = acid ? this.spitterArtAspect : this.skitterArtAspect;
         const lift = this.reduced ? 0 : Math.sin(t * (acid ? 4.5 : 9) + e.id * 1.73) * .025;
         this.billboardInstance(pool, index, this.cameras[0], e.x, .06 + lift, e.z,
