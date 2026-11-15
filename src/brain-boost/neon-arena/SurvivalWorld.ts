@@ -153,15 +153,14 @@ export class SurvivalWorld {
         view.legs = [leftLeg, rightLeg];
         // The painted GLB remains the authored base. These low-cost volumes split
         // helmet, shoulders, chest and backpack into a readable firing silhouette.
-        this.mesh(helmetGeometry, armorPaint, armor, 0, 1.58, .06, .39, .32, .36);
-        this.mesh(visorGeometry, shadowPaint, armor, 0, 1.49, -.34, .44, .31, .16);
+        this.mesh(helmetGeometry, armorPaint, armor, 0, 1.58, .29, .3, .22, .27);
+        this.mesh(visorGeometry, shadowPaint, armor, 0, 1.54, -.18, .29, .2, .1);
         for (const side of [-1, 1]) {
-          this.mesh(helmetGeometry, armorPaint, armor, side * .48, 1.08, .01, .28, .2, .31);
-          this.mesh(visorGeometry, shadowPaint, armor, side * .42, .77, -.06, .19, .38, .24);
+          this.mesh(helmetGeometry, armorPaint, armor, side * .43, 1.08, .09, .18, .13, .2);
         }
-        this.mesh(visorGeometry, armorPaint, armor, 0, 1.04, .04, .46, .48, .3);
-        this.mesh(visorGeometry, trimPaint, armor, 0, 1.09, .36, .3, .24, .055);
-        this.mesh(visorGeometry, shadowPaint, armor, 0, 1.05, -.37, .42, .43, .18);
+        this.mesh(visorGeometry, armorPaint, armor, 0, 1.05, .19, .31, .29, .11);
+        this.mesh(visorGeometry, trimPaint, armor, 0, 1.09, .34, .23, .16, .035);
+        this.mesh(visorGeometry, shadowPaint, armor, 0, 1.07, -.27, .25, .3, .11);
         view.visor = this.mesh(visorGeometry, visorPaint, armor, 0, 1.76, .45, .31, .105, .055);
         this.mesh(visorGeometry, shadowPaint, view.gun, .13, 1.28, .8, .19, .16, .67);
         this.mesh(visorGeometry, trimPaint, view.gun, .13, 1.31, 1.31, .14, .1, .35);
@@ -236,7 +235,8 @@ export class SurvivalWorld {
     }));
   }
   private buildColonyCover(box: THREE.BoxGeometry, coil: THREE.TorusGeometry, dark: THREE.Material) {
-    const copper = this.standard(0xa97958), violet = this.standard(0x674575), steel = this.standard(0x606578);
+    const copper = this.standard(0xc47a45), violet = this.standard(0x5c506e), steel = this.standard(0x555b69);
+    const cargo = this.standard(0x4b4859), cargoTop = this.standard(0x696276);
     const glassFrame = this.standard(0x333244);
     const tube = this.geo(new THREE.CylinderGeometry(1, 1, 1, 12));
     const casing = this.geo(new THREE.CylinderGeometry(.88, 1, 1, 8));
@@ -298,7 +298,7 @@ export class SurvivalWorld {
           }
           this.mesh(box, copper, machine, dx * r * .7, 2.21, dz * r * .7, r * .08, .08, r * .12).rotation.y = -angle;
         }
-        const glow = new THREE.PointLight(0xff8a35, this.reduced ? 10 : 16, 13, 1.75);
+        const glow = new THREE.PointLight(0x55e9df, this.reduced ? 10 : 16, 13, 1.75);
         glow.position.set(x, 3.4, z); this.landmarkLights.push(glow); this.scene.add(glow);
       } else if (kind === 'coolant') {
         machine.scale.y = 1.55;
@@ -323,31 +323,29 @@ export class SurvivalWorld {
         this.mesh(box, dark, machine, 0, .39, r * .49, r * .57, .25, r * .15);
         this.mesh(box, coolant, machine, 0, .4, r * .566, r * .34, .06, .025);
         this.mesh(box, gold, machine, 0, .18, r * .578, r * .19, .044, .025);
+        const glow = new THREE.PointLight(0x55e9df, this.reduced ? 7 : 11, 10, 1.8);
+        glow.position.set(x, 2.6, z); this.landmarkLights.push(glow); this.scene.add(glow);
       } else {
         machine.rotation.y = x > 0 ? -.16 : .16;
-        this.mesh(plate, dark, machine, 0, .13, 0, r * 1.55, .26, r * 1.17);
-        this.mesh(plate, violet, machine, 0, .72, 0, r * 1.47, 1.03, r * 1.08);
-        this.mesh(box, glassFrame, machine, 0, .63, 0, r * 1.5, .68, r * .88);
-        this.mesh(plate, dark, machine, 0, 1.24, 0, r * 1.53, .15, r * 1.12);
-        this.mesh(plate, violet, machine, 0, 1.34, 0, r * 1.34, .08, r * .94);
+        this.mesh(plate, dark, machine, 0, .13, 0, r * 1.62, .26, r * 1.22);
+        this.mesh(box, dark, machine, 0, .69, 0, r * 1.48, 1.06, r * .91);
+        this.mesh(box, cargo, machine, 0, .73, 0, r * 1.34, .91, r * .78);
+        this.mesh(box, cargoTop, machine, 0, 1.22, 0, r * 1.37, .12, r * .81);
         for (const end of [-1, 1]) {
-          this.mesh(plate, dark, machine, 0, .73, end * r * .545, r * 1.08, .57, .05);
+          this.mesh(box, dark, machine, 0, .73, end * r * .8, r * 1.22, .7, .055);
+          this.mesh(box, violet, machine, 0, .73, end * r * .84, r * .92, .46, .035);
           for (const side of [-1, 1]) {
-            this.mesh(box, steel, machine, 0, .73, end * r * .572, r * 1.15, .067, .047).rotation.z = side * .34;
-            this.mesh(box, copper, machine, side * r * .61, .73, end * r * .46, r * .14, 1.13, r * .14);
-            this.mesh(box, steel, machine, side * r * .46, 1.39, end * r * .34, r * .22, .045, r * .19);
-            this.mesh(box, copper, machine, side * r * .45, 1.415, end * r * .38, r * .17, .04, r * .10);
-            this.mesh(box, dark, machine, side * r * .47, 1.442, end * r * .38, .065, .02, .065);
+            this.mesh(box, copper, machine, side * r * .62, .75, end * r * .68, r * .13, 1.12, r * .13);
+            this.mesh(box, steel, machine, side * r * .62, 1.34, end * r * .67, r * .23, .08, r * .22);
+            this.mesh(box, dark, machine, side * r * .64, 1.39, end * r * .68, .06, .035, .06);
           }
-          this.mesh(box, gold, machine, 0, .33, end * r * .551, r * .19, .063, .025);
-          for (const offset of [-.37, -.25, -.13, .13, .25, .37]) {
-            this.mesh(box, copper, machine, offset * r, .27, end * r * .558, r * .06, .16, .022).rotation.z = end * -.36;
+          this.mesh(box, gold, machine, 0, .35, end * r * .86, r * .22, .07, .025);
+          for (const offset of [-.39, -.25, -.11, .11, .25, .39]) {
+            this.mesh(box, copper, machine, offset * r, .29, end * r * .87, r * .055, .18, .022).rotation.z = end * -.4;
           }
         }
-        const glow = new THREE.PointLight(0x52e7df, this.reduced ? 7 : 11, 10, 1.8);
-        glow.position.set(x, 2.6, z); this.landmarkLights.push(glow); this.scene.add(glow);
         for (const stripe of [-1, 0, 1]) {
-          this.mesh(box, orchid, machine, stripe * r * .18, 1.387, 0, r * .068, .018, r * .29).rotation.y = .55;
+          this.mesh(box, orchid, machine, stripe * r * .22, 1.305, 0, r * .075, .018, r * .38).rotation.y = .55;
         }
       }
       machine.updateMatrixWorld(true);
@@ -410,7 +408,12 @@ export class SurvivalWorld {
       const wall = new THREE.Group(); wall.rotation.y = i * Math.PI / 2; this.scene.add(wall);
       const wallHeight = arcade ? .65 : 1.8;
       this.mesh(box, metal, wall, 0, wallHeight / 2, -wallDistance, wallDistance * 2, wallHeight, this.arena.wallThickness);
-      const pipe = this.mesh(this.geo(new THREE.CylinderGeometry(.18, .18, wallDistance * 2, 8)), dark, wall, 0, arcade ? .56 : 1.3, -wallDistance + .65); pipe.rotation.z = Math.PI / 2;
+      const pipePaint = arcade && (i === 0 || i === 3) ? cyan : dark;
+      const pipe = this.mesh(this.geo(new THREE.CylinderGeometry(.18, .18, wallDistance * 2, 8)), pipePaint, wall, 0, arcade ? .56 : 1.3, -wallDistance + .65); pipe.rotation.z = Math.PI / 2;
+      if (arcade && (i === 0 || i === 3)) {
+        const returnPipe = this.mesh(this.geo(new THREE.CylinderGeometry(.11, .11, wallDistance * 2, 8)), dark, wall, 0, .31, -wallDistance + .92);
+        returnPipe.rotation.z = Math.PI / 2;
+      }
       for (let j = 0; j < 20; j++) {
         const x = -wallDistance + 1.2 + j * (wallDistance * 2 - 2.4) / 19, n = i * 20 + j, angle = i * Math.PI / 2;
         const wx = Math.cos(angle) * x - Math.sin(angle) * wallDistance, wz = -Math.sin(angle) * x - Math.cos(angle) * wallDistance;
@@ -723,7 +726,7 @@ export class SurvivalWorld {
       const scale = e.state === 'DYING' ? Math.max(.01, 1 - e.age / .35) : e.state === 'SPAWNING' ? Math.min(1, e.age / .65) : 1;
       const target = s.nearestPlayer(e.x, e.z);
       // Keep enemy silhouettes readable when the mobile HUD is visible.
-      const visualScale = e.boss ? 1.14 : arcade ? 1.37 : 1.28;
+      const visualScale = e.boss ? 1.14 : arcade ? (e.kind === 'skitter' ? 1.78 : e.kind === 'spitter' ? 1.62 : 1.48) : 1.28;
       const r = e.radius * scale * visualScale;
       const directedAttack = ['stalker', 'maw', 'spitter', 'sovereign'].includes(e.kind);
       const attackWindup = this.arena.id === 'colony' && directedAttack && e.state === 'ADVANCING' && e.warning > 0;
@@ -765,17 +768,20 @@ export class SurvivalWorld {
         this.spines.setColorAt(spineCount++, this.color.setHex(flash ? 0xffffff : e.boss ? 0xa95a76 : 0x4a2930));
       }
       for (const side of [-1, 1]) {
-        const jaw = mantis || beetle || e.kind === 'skitter';
+        const jaw = mantis || beetle || (!arcade && e.kind === 'skitter');
         if (jaw) this.instance(this.fangs, fangCount++, e.x + cos * side * r * .2 + sin * r * 1.48, r * .42, e.z - sin * side * r * .2 + cos * r * 1.48, r * (mantis ? .11 : .16), r * (mantis ? .42 : .28), r * .11, a + side * .38, mantis ? -.35 : -.15);
       }
       for (const side of [-1, 1]) {
         // Bright compound eyes remain readable against the dark floor.
-        part(this.eyes, ec, side * (mantis ? .5 : .3), .78, 1.27, .13, .12, .16);
-        this.eyes.setColorAt(ec++, this.color.setHex(mantis ? 0xff4e38 : acid ? 0xbfff43 : e.boss ? 0xe298ff : 0xffb83d));
+        const eyeScale = arcade && skitter ? .065 : .13;
+        part(this.eyes, ec, side * (mantis ? .5 : arcade && skitter ? .22 : .3), arcade && skitter ? .68 : .78, 1.27, eyeScale, eyeScale * .92, eyeScale * 1.18);
+        this.eyes.setColorAt(ec++, this.color.setHex(mantis ? 0xff4e38 : acid ? 0xbfff43 : e.boss ? 0xe298ff : arcade && skitter ? 0xff6c35 : 0xffb83d));
         // Articulated antennae and inward-facing mandibles, with beetle-sized jaws.
-        part(this.feelers, fc++, side * .4, .67, 1.63, .055, .055, .65, side * .38);
-        part(this.feelers, fc++, side * (beetle ? .48 : .28), .4, beetle ? 1.65 : 1.48, beetle ? .17 : .09, .13, beetle ? .85 : .35, -side * .36);
-        part(this.feelers, fc++, side * (beetle ? .35 : .23), .4, beetle ? 2.23 : 1.72, .075, .12, beetle ? .36 : .15, side * .8);
+        if (!(arcade && skitter)) {
+          part(this.feelers, fc++, side * .4, .67, 1.63, .055, .055, .65, side * .38);
+          part(this.feelers, fc++, side * (beetle ? .48 : .28), .4, beetle ? 1.65 : 1.48, beetle ? .17 : .09, .13, beetle ? .85 : .35, -side * .36);
+          part(this.feelers, fc++, side * (beetle ? .35 : .23), .4, beetle ? 2.23 : 1.72, .075, .12, beetle ? .36 : .15, side * .8);
+        }
         if (arcade && skitter) {
           part(this.elytra, shellCount, side * .31, .64 + bob, -.43, .43, .42, .88, side * -.08);
           this.elytra.setColorAt(shellCount++, this.color.setHex(flash ? 0xfff3d3 : 0xb43950));

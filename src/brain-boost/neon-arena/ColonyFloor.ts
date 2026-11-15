@@ -32,20 +32,21 @@ export function paintColonyFloor(ctx: CanvasRenderingContext2D, arena: ArenaDefi
   ctx.fillStyle = deck;
   ctx.fillRect(-arena.floorSize / 2, -arena.floorSize / 2, arena.floorSize, arena.floorSize);
 
-  // Staggered steel plates alternate dimensions without filling the lanes with detail.
+  // Compact staggered plates establish the denser industrial scale of the target.
+  // Their contrast is baked in so the deck remains readable with bloom disabled.
   let seed = 713;
   const random = () => {
     seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
     return seed / 4294967296;
   };
   for (let row = 0, z = -29; z < 29; row++) {
-    const height = row % 4 === 0 ? 3.1 : 4.1;
-    for (let col = 0, x = -33 + (row % 2) * 2.5; x < 29; col++) {
-      const width = [4.2, 6.3, 5.15, 7.25][(col + row * 3) % 4];
-      ctx.fillStyle = random() > .4 ? '#a4b3d10b' : '#09081522';
-      ctx.fillRect(x + .07, z + .08, width - .14, height - .16);
-      line([[x, z + height - .1], [x, z], [x + width, z]], '#131421b5', .09);
-      line([[x + .13, z + height - .25], [x + .13, z + .14], [x + width - .3, z + .14]], '#ced3e017', .055);
+    const height = row % 3 === 0 ? 2.15 : 2.7;
+    for (let col = 0, x = -31 + (row % 2) * 1.7; x < 29; col++) {
+      const width = [2.8, 3.9, 3.3, 4.65][(col + row * 3) % 4];
+      ctx.fillStyle = random() > .42 ? '#b7bfd00c' : '#08071426';
+      ctx.fillRect(x + .065, z + .075, width - .13, height - .15);
+      line([[x, z + height - .08], [x, z], [x + width, z]], '#11121fc9', .105);
+      line([[x + .12, z + height - .21], [x + .12, z + .13], [x + width - .22, z + .13]], '#e4d9e01f', .06);
       ctx.fillStyle = '#171420';
       for (const dx of [.29, width - .42]) for (const dz of [.32, height - .45]) {
         ctx.fillRect(x + dx, z + dz, .13, .13);
@@ -54,27 +55,49 @@ export function paintColonyFloor(ctx: CanvasRenderingContext2D, arena: ArenaDefi
       for (const dx of [.29, width - .42]) for (const dz of [.32, height - .45]) {
         ctx.fillRect(x + dx + .015, z + dz, .09, .045);
       }
-      const scratchX = x + 1 + random() * (width - 2), scratchZ = z + .8 + random() * 2;
-      line([[scratchX, scratchZ], [scratchX + .62, scratchZ + .09]], '#c0aec033', .045);
-      for (let i = 0; i < 9; i++) {
+      const scratchX = x + .55 + random() * Math.max(.5, width - 1.1), scratchZ = z + .45 + random() * Math.max(.4, height - .9);
+      line([[scratchX, scratchZ], [scratchX + .48, scratchZ + .07]], '#d7c2cc38', .045);
+      for (let i = 0; i < 6; i++) {
         const fleckX = x + .23 + random() * (width - .45), fleckZ = z + .2 + random() * (height - .45);
         ctx.fillStyle = i % 3 ? '#140e201c' : '#dbc0b820';
         ctx.fillRect(fleckX, fleckZ, .07 + random() * .2, .04 + random() * .08);
       }
-      if ((col + row * 3) % 13 === 0) {
+      if ((col + row * 3) % 17 === 0) {
         ctx.fillStyle = '#191622';
-        ctx.fillRect(x + .72, z + 2.2, 1.8, .66);
+        ctx.fillRect(x + .45, z + height * .54, Math.min(1.65, width - .8), .48);
         ctx.strokeStyle = '#7a637d';
         ctx.lineWidth = .055;
-        ctx.strokeRect(x + .72, z + 2.2, 1.8, .66);
-        for (let slot = 0; slot < 7; slot++) {
+        ctx.strokeRect(x + .45, z + height * .54, Math.min(1.65, width - .8), .48);
+        for (let slot = 0; slot < 6; slot++) {
           ctx.fillStyle = '#5e5065';
-          ctx.fillRect(x + .86 + slot * .23, z + 2.31, .065, .45);
+          ctx.fillRect(x + .57 + slot * .21, z + height * .54 + .08, .06, .32);
         }
       }
       x += width;
     }
     z += height;
+  }
+
+  // Recessed grates and amber service lamps break up long empty lanes without
+  // creating false collision silhouettes.
+  const deckModules: readonly Point[] = [[-20, -13], [-7, -11], [2, -17], [17, -16], [20, -5],
+    [-18, 1], [-5, 3], [16, 5], [-19, 16], [-6, 18], [7, 12], [19, 17]];
+  for (const [index, [x, z]] of deckModules.entries()) {
+    const vertical = index % 3 === 0;
+    const width = vertical ? 1.05 : 2.35, height = vertical ? 2.35 : 1.05;
+    ctx.fillStyle = '#11121c';
+    ctx.fillRect(x - width / 2, z - height / 2, width, height);
+    ctx.strokeStyle = '#65556d'; ctx.lineWidth = .12;
+    ctx.strokeRect(x - width / 2, z - height / 2, width, height);
+    ctx.strokeStyle = '#2c2736'; ctx.lineWidth = .065;
+    ctx.strokeRect(x - width / 2 + .16, z - height / 2 + .16, width - .32, height - .32);
+    const bars = vertical ? 7 : 9;
+    for (let slot = 0; slot < bars; slot++) {
+      const progress = (slot + .5) / bars;
+      ctx.fillStyle = slot === Math.floor(bars / 2) && index % 2 ? '#d18b45' : '#403847';
+      if (vertical) ctx.fillRect(x - width * .31, z - height / 2 + .25 + progress * (height - .5), width * .62, .075);
+      else ctx.fillRect(x - width / 2 + .25 + progress * (width - .5), z - height * .31, .075, height * .62);
+    }
   }
 
   const serviceBay = (outline: readonly Point[], fill: string, seam: string) => {
@@ -149,7 +172,7 @@ export function paintColonyFloor(ctx: CanvasRenderingContext2D, arena: ArenaDefi
 
     // Organic patches cling to the seams. Their highlights are baked into the deck.
     const [shadow, skin, vein] = [
-      ['#242c29', '#3b493a', '#667858'],
+      ['#211527', '#4a2c55', '#875693'],
       ['#183025', '#365643', '#72a069'],
       ['#39253b', '#5b3c58', '#a075a1'],
       ['#192b37', '#2e4250', '#58748a'],
