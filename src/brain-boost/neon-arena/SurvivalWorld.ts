@@ -5,24 +5,8 @@ import { splitViewports, type Viewport } from './LocalControls';
 import { LEGACY_ARENA, type ArenaDefinition } from './ArenaDefinition';
 import { paintColonyFloor } from './ColonyFloor';
 import { COLONY_REACTOR_COLORS, COLONY_SECTORS } from './ColonySectors';
-import cargoArtUrl from './assets/cargo-industrial-v2.webp';
-import floorArtUrl from './assets/colony-deck-v2.webp';
-import coolantArtUrl from './assets/coolant-industrial-v2.webp';
-import marineArtUrl from './assets/marine-industrial-v2.webp';
-import reactorArtUrl from './assets/reactor-industrial-v2.webp';
-import skitterArtUrl from './assets/skitter-armored-v2.webp';
-import spitterArtUrl from './assets/spitter-acid-v2.webp';
 
 const ARCADE_MARINE_URL = '/brain-boost/neon-arena/marine-arcade-pop.glb';
-const COLONY_ART = Object.freeze({
-  marine: marineArtUrl,
-  skitter: skitterArtUrl,
-  spitter: spitterArtUrl,
-  floor: floorArtUrl,
-  reactor: reactorArtUrl,
-  coolant: coolantArtUrl,
-  freight: cargoArtUrl,
-});
 
 const COLONY_CAMERA = { rise: 34, setback: 36 };
 const LEGACY_CAMERA = { rise: 48, setback: 8 };
@@ -31,7 +15,7 @@ type MarineArmor = THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
 type MarineView = {
   body: THREE.Group; gun: THREE.Group; boots: THREE.Mesh[]; suit: THREE.MeshStandardMaterial;
   armor?: MarineArmor; legs?: MarineArmor[]; visor?: THREE.Mesh; muzzle?: THREE.Mesh;
-  art?: THREE.Sprite; torch: THREE.PointLight; flash: THREE.PointLight; flame: THREE.Group; shock: THREE.Mesh;
+  torch: THREE.PointLight; flash: THREE.PointLight; flame: THREE.Group; shock: THREE.Mesh;
 };
 
 /** Leaf-shaped wing with an inked outline, bright membrane and a raised spine. */
@@ -99,8 +83,6 @@ export class SurvivalWorld {
   private reactorCore?: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
   private landmarkLights: THREE.PointLight[] = [];
   private disposed = false;
-  private skitterArtReady = false; private spitterArtReady = false;
-  private skitterArtAspect = 1.5; private spitterArtAspect = 1.2;
   private readonly cameraOffset: typeof COLONY_CAMERA;
   readonly groundProjection: number;
   private gun = new THREE.Group(); private boots: THREE.Mesh[] = []; private suit!: THREE.MeshStandardMaterial;
@@ -113,20 +95,16 @@ export class SurvivalWorld {
   private torch = new THREE.PointLight(0xbde9cf, 12, 14, 1.8); private flash = new THREE.PointLight(0xff9c35, 0, 9, 2);
   private lastTime = 0; private steam!: THREE.Points; private contact!: THREE.InstancedMesh;
   private contamination!: THREE.InstancedMesh; private roots!: THREE.InstancedMesh; private eggs!: THREE.InstancedMesh;
-  private skitterArt?: THREE.InstancedMesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
-  private spitterArt?: THREE.InstancedMesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
-  private propSprites: THREE.Sprite[] = [];
   private frames = Array.from({ length: 2 }, () => ({ width: 44, height: 44, follow: new THREE.Vector2(), lastPlayer: new THREE.Vector2(0, 3) }));
   private marineViews: MarineView[] = [];
   private corpses: { x: number; z: number; born: number; id: number }[] = []; private lastEvent = 0;
   private remains = true; private followTarget = new THREE.Vector2();
   private up = new THREE.Vector3(0, 1, 0); private flameAxis = new THREE.Vector3(); private legAxis = new THREE.Vector3();
-  private screenOrigin = new THREE.Vector3(); private screenHeading = new THREE.Vector3();
-  constructor(private reduced: boolean, private arena: ArenaDefinition = LEGACY_ARENA, private readonly invalidate?: () => void) {
+  constructor(private reduced: boolean, private arena: ArenaDefinition = LEGACY_ARENA, invalidate?: () => void) {
     this.cameraOffset = arena.id === 'colony' ? COLONY_CAMERA : LEGACY_CAMERA;
     this.groundProjection = this.cameraOffset.rise / Math.hypot(this.cameraOffset.rise, this.cameraOffset.setback);
     this.build();
-    if (arena.id === 'colony') void this.loadColonyArt();
+    if (arena.id === 'colony') void this.loadMarineArmor(invalidate);
   }
   private async loadMarineArmor(invalidate?: () => void) {
     try {
@@ -198,119 +176,6 @@ export class SurvivalWorld {
       // Keep the procedural marine playable if the asset cannot be loaded.
     }
   }
-  private prepareArtTexture(texture: THREE.Texture, repeat = 0) {
-    texture.colorSpace = THREE.SRGBColorSpace;
-    texture.minFilter = THREE.LinearMipmapLinearFilter;
-    texture.magFilter = THREE.LinearFilter;
-    texture.generateMipmaps = true;
-    if (repeat > 0) {
-      texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
-      texture.repeat.set(repeat, repeat);
-    }
-    texture.needsUpdate = true;
-    this.textures.add(texture);
-    return texture;
-  }
-  private textureAspect(texture: THREE.Texture) {
-    const image = texture.image as { width?: number; height?: number } | undefined;
-    return image?.width && image?.height ? image.width / image.height : 1;
-  }
-  private async loadColonyArt() {
-    const loader = new THREE.TextureLoader();
-    const load = async (name: string, url: string) => {
-      try { return await loader.loadAsync(url); }
-      catch (error) {
-        console.warn(`[Neon Arena] No se pudo cargar el arte ${name}: ${url}`, error);
-        return undefined;
-      }
-    };
-    const [marine, skitter, spitter, floor, reactor, coolant, freight] = await Promise.all([
-      load('marine', COLONY_ART.marine), load('skitter', COLONY_ART.skitter),
-      load('spitter', COLONY_ART.spitter), load('piso', COLONY_ART.floor),
-      load('reactor', COLONY_ART.reactor), load('refrigerante', COLONY_ART.coolant),
-      load('carga', COLONY_ART.freight),
-    ]);
-    const loaded = [marine, skitter, spitter, floor, reactor, coolant, freight]
-      .filter((texture): texture is NonNullable<typeof texture> => texture !== undefined);
-    if (this.disposed) { loaded.forEach(texture => this.releaseTexture(texture)); return; }
-    loaded.forEach(texture => this.prepareArtTexture(texture));
-    let changed = false;
-    if (floor) {
-      floor.wrapS = floor.wrapT = THREE.RepeatWrapping;
-      floor.repeat.set(2.15, 2.15);
-      const previousFloor = this.floorMaterial.map;
-      this.floorMaterial.map = floor;
-      this.floorMaterial.color.setHex(0xffffff);
-      this.floorMaterial.needsUpdate = true;
-      if (previousFloor && previousFloor !== floor) {
-        this.textures.delete(previousFloor);
-        this.releaseTexture(previousFloor);
-      }
-      changed = true;
-    }
-
-    if (skitter && this.skitterArt) {
-      this.skitterArt.material.map = skitter;
-      this.skitterArtAspect = this.textureAspect(skitter);
-      this.skitterArt.material.needsUpdate = true;
-      this.skitterArtReady = true;
-      changed = true;
-    }
-    if (spitter && this.spitterArt) {
-      this.spitterArt.material.map = spitter;
-      this.spitterArtAspect = this.textureAspect(spitter);
-      this.spitterArt.material.needsUpdate = true;
-      this.spitterArtReady = true;
-      changed = true;
-    }
-    if (marine) {
-      for (const [index, view] of this.marineViews.entries()) {
-        const material = this.mat(new THREE.SpriteMaterial({
-          map: marine, color: index ? 0xffd0b3 : 0xffffff, transparent: true,
-          alphaTest: .08, depthWrite: true, toneMapped: false,
-        }));
-        const art = new THREE.Sprite(material);
-        art.center.set(.5, .08);
-        // The illustrated marine must read before the floor detail at gameplay
-        // distance.  The former 2.12-unit card was only about five percent of
-        // a landscape frame and became a thumbnail on real phones.
-        art.scale.set(3.02 * this.textureAspect(marine), 3.02, 1);
-        art.renderOrder = 4;
-        this.scene.add(art);
-        view.art = art;
-      }
-      changed = true;
-    } else {
-      void this.loadMarineArmor(this.invalidate);
-    }
-
-    if (reactor && coolant && freight) {
-      const propTextures = { reactor, coolant, freight };
-      this.scene.traverse(node => { if (node.name === 'colony-cover') node.visible = false; });
-      // The animated procedural reactor core was intentionally excluded from
-      // the merged cover.  Once the illustrated landmark is present it must be
-      // hidden too, otherwise its cyan cylinder punches through the sprite.
-      if (this.reactorCore) this.reactorCore.visible = false;
-      for (const obstacle of this.arena.obstacles) {
-        const kind = obstacle.kind;
-        if (!kind) continue;
-        const texture = propTextures[kind];
-        const height = kind === 'reactor' ? 4.65 : kind === 'coolant' ? 3.85 : 3.05;
-        const material = this.mat(new THREE.SpriteMaterial({
-          map: texture, transparent: true, alphaTest: .08, depthWrite: true, toneMapped: false,
-        }));
-        const prop = new THREE.Sprite(material);
-        prop.center.set(.5, .08);
-        prop.position.set(obstacle.x, .04, obstacle.z);
-        prop.scale.set(height * this.textureAspect(texture), height, 1);
-        prop.renderOrder = 2;
-        this.scene.add(prop);
-        this.propSprites.push(prop);
-      }
-      changed = true;
-    }
-    if (changed) this.invalidate?.();
-  }
   private releaseTexture(texture: THREE.Texture) {
     const image = texture.source.data;
     if (typeof ImageBitmap !== 'undefined' && image instanceof ImageBitmap) image.close();
@@ -325,20 +190,6 @@ export class SurvivalWorld {
   private pool<M extends THREE.Material>(g: THREE.BufferGeometry, m: M, count: number) { const pool = new THREE.InstancedMesh(g, m, count); pool.instanceMatrix.setUsage(THREE.DynamicDrawUsage); pool.frustumCulled = false; pool.count = 0; this.scene.add(pool); return pool; }
   private instance(pool: THREE.InstancedMesh, i: number, x: number, y: number, z: number, sx: number, sy: number, sz: number, angle = 0, tilt = 0) {
     this.dummy.position.set(x, y, z); this.dummy.rotation.set(tilt, angle, 0); this.dummy.scale.set(sx, sy, sz); this.dummy.updateMatrix(); pool.setMatrixAt(i, this.dummy.matrix);
-  }
-  private billboardInstance(pool: THREE.InstancedMesh, index: number, camera: THREE.Camera,
-    x: number, y: number, z: number, width: number, height: number, rotation: number) {
-    this.dummy.position.set(x, y, z);
-    this.dummy.quaternion.copy(camera.quaternion);
-    this.dummy.rotateZ(rotation);
-    this.dummy.scale.set(width, height, 1);
-    this.dummy.updateMatrix();
-    pool.setMatrixAt(index, this.dummy.matrix);
-  }
-  private projectedAngle(worldAngle: number, camera: THREE.Camera) {
-    this.screenOrigin.set(0, 0, 0).project(camera);
-    this.screenHeading.set(Math.cos(worldAngle), 0, Math.sin(worldAngle)).project(camera);
-    return Math.atan2(this.screenHeading.y - this.screenOrigin.y, this.screenHeading.x - this.screenOrigin.x);
   }
   private colonyLegSegment(index: number, x: number, z: number, cos: number, sin: number,
     lx: number, y: number, lz: number, dx: number, dy: number, dz: number, width: number) {
@@ -382,9 +233,44 @@ export class SurvivalWorld {
     paintColonyFloor(canvas.getContext('2d')!, this.arena, canvas.width);
     const map = new THREE.CanvasTexture(canvas);
     map.colorSpace = THREE.SRGBColorSpace;
-    this.textures.add(map);
+    map.anisotropy = 4;
+    const detailSize = 512;
+    const normals = new Uint8Array(detailSize * detailSize * 4);
+    const roughness = new Uint8Array(detailSize * detailSize * 4);
+    let seed = 0x4f524758;
+    const random = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    for (let y = 0; y < detailSize; y++) for (let x = 0; x < detailSize; x++) {
+      const offset = (y * detailSize + x) * 4;
+      const cellX = x % 64, cellY = y % 64;
+      const seamX = cellX < 2 || cellX > 61;
+      const seamY = cellY < 2 || cellY > 61;
+      const scratch = ((x * 13 + y * 29) % 173) < 2;
+      normals[offset] = seamX ? (cellX < 2 ? 92 : 162) : 127;
+      normals[offset + 1] = seamY ? (cellY < 2 ? 92 : 162) : 127;
+      normals[offset + 2] = scratch ? 238 : 252;
+      normals[offset + 3] = 255;
+      const grit = Math.floor(random() * 34);
+      const value = seamX || seamY ? 224 : scratch ? 116 : 158 + grit;
+      roughness[offset] = roughness[offset + 1] = roughness[offset + 2] = value;
+      roughness[offset + 3] = 255;
+    }
+    const normalMap = new THREE.DataTexture(normals, detailSize, detailSize);
+    const roughnessMap = new THREE.DataTexture(roughness, detailSize, detailSize);
+    for (const detail of [normalMap, roughnessMap]) {
+      detail.wrapS = detail.wrapT = THREE.RepeatWrapping;
+      detail.repeat.set(7, 7);
+      detail.minFilter = THREE.LinearMipmapLinearFilter;
+      detail.magFilter = THREE.LinearFilter;
+      detail.generateMipmaps = true;
+      detail.needsUpdate = true;
+    }
+    this.textures.add(map).add(normalMap).add(roughnessMap);
     return this.mat(new THREE.MeshStandardMaterial({
-      map, color: 0xffffff, roughness: .9, metalness: .08,
+      map, normalMap, roughnessMap, normalScale: new THREE.Vector2(.22, .22),
+      color: 0xffffff, roughness: .82, metalness: .12,
       emissive: 0x170f20, emissiveIntensity: .13,
     }));
   }
@@ -675,14 +561,6 @@ export class SurvivalWorld {
         this.mat(new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide })), CONFIG.maxEnemies * 2);
       this.shellSeams = this.pool(this.geo(new THREE.SphereGeometry(1, 6, 3)),
         this.mat(new THREE.MeshBasicMaterial({ color: 0x3d1c2f })), CONFIG.maxEnemies * 4);
-      const creatureCard = this.geo(new THREE.PlaneGeometry(1, 1));
-      const creaturePaint = () => this.mat(new THREE.MeshBasicMaterial({
-        color: 0xffffff, transparent: true, alphaTest: .08, depthWrite: true,
-        side: THREE.DoubleSide, toneMapped: false,
-      }));
-      this.skitterArt = this.pool(creatureCard, creaturePaint(), CONFIG.maxEnemies);
-      this.spitterArt = this.pool(creatureCard, creaturePaint(), CONFIG.maxEnemies);
-      this.skitterArt.renderOrder = this.spitterArt.renderOrder = 3;
     }
     this.body = this.pool(sphere, insectShell, CONFIG.maxEnemies);
     this.heads = this.pool(sphere, insectShell, CONFIG.maxEnemies);
@@ -847,8 +725,7 @@ export class SurvivalWorld {
       fog.density = (arcade ? .004 : .008) + tension + (!this.reduced ? Math.sin(t * .7) * .00035 : 0);
     }
     this.marineViews.forEach((view, i) => {
-      const p = s.players[i]; view.body.visible = !!p && !view.art; view.torch.visible = !!p; view.flash.visible = !!p;
-      if (view.art) view.art.visible = !!p;
+      const p = s.players[i]; view.body.visible = !!p; view.torch.visible = !!p; view.flash.visible = !!p;
       if (!p) { view.flame.visible = view.shock.visible = false; if (view.muzzle) view.muzzle.visible = false; return; }
       const follow = p.health > 0 ? p : s.nearestPlayer(p.x, p.z), frame = this.frames[i], camera = this.cameras[i];
       const maxX = Math.max(0, this.arena.wall - frame.width / 2), maxZ = this.cameraTravelZ(frame.height);
@@ -862,12 +739,7 @@ export class SurvivalWorld {
       camera.position.set(frame.follow.x + shake, this.cameraOffset.rise, frame.follow.y + this.cameraOffset.setback);
       camera.lookAt(frame.follow.x + (arcade ? shake : 0), 0, frame.follow.y);
       camera.updateMatrixWorld();
-      view.body.position.set(p.x, p.health > 0 ? 0 : -.1, p.z); view.body.rotation.set(p.health > 0 ? 0 : Math.PI / 2, Math.PI / 2 - p.heading, 0); view.gun.rotation.y = p.heading - p.fireAngle;
-      if (view.art) {
-        view.art.position.set(p.x, .04, p.z);
-        view.art.material.rotation = p.health > 0 ? this.projectedAngle(p.fireAngle, camera) : -Math.PI / 2;
-        view.art.material.color.setHex(p.health <= 0 ? 0x756b7a : p.invulnerable > 0 ? 0xffb09b : p.shield > 0 ? 0xb5ffff : i ? 0xffd0b3 : 0xffffff);
-      }
+      view.body.rotation.set(p.health > 0 ? 0 : Math.PI / 2, Math.PI / 2 - p.heading, 0); view.gun.rotation.y = p.heading - p.fireAngle;
       view.suit.emissive.setHex(p.health <= 0 ? 0 : p.invulnerable > 0 ? 0x993311 : p.shield > 0 ? 0x116677 : 0); view.suit.emissiveIntensity = .5;
       if (view.armor) {
         const armorTint = i === 0 ? 0xffffff : 0xffc5aa;
@@ -876,12 +748,20 @@ export class SurvivalWorld {
         if (view.visor) view.visor.visible = p.health > 0;
       }
       const moving = s.phase === 'PLAYING' && p.health > 0 && Math.hypot(p.x - frame.lastPlayer.x, p.z - frame.lastPlayer.y) > .001; frame.lastPlayer.set(p.x, p.z);
+      const stride = this.reduced || !moving ? 0 : Math.sin(t * 14);
+      const stepLift = this.reduced || !moving ? 0 : Math.abs(Math.sin(t * 14)) * .035;
+      view.body.position.set(p.x, p.health > 0 ? stepLift : -.1, p.z);
       if (view.legs) {
         view.legs.forEach((leg, j) => {
-          leg.rotation.x = this.reduced || !moving ? 0 : Math.sin(t * 14 + j * Math.PI) * .43;
+          leg.rotation.x = stride * (j ? -.43 : .43);
+          leg.position.y = .84 + Math.max(0, stride * (j ? 1 : -1)) * .055;
         });
       } else {
-        view.boots.forEach((boot, j) => { boot.position.z = -.45 + (this.reduced || !moving ? 0 : Math.sin(t * 13 + j * Math.PI) * .16); });
+        view.boots.forEach((boot, j) => {
+          const phase = stride * (j ? -1 : 1);
+          boot.position.z = phase * .19;
+          boot.position.y = .18 + Math.max(0, phase) * .09;
+        });
       }
       const flicker = this.reduced ? 1 : 1 + Math.sin(t * 17 + i * 2.7) * .045 + Math.sin(t * 31 + i) * .025;
       view.torch.position.set(follow.x, 4, follow.z);
@@ -895,7 +775,6 @@ export class SurvivalWorld {
     const steamPosition = this.steam.geometry.getAttribute('position') as THREE.BufferAttribute;
     for (let i = 0; i < 32; i++) { const side = i % 4, a = side * Math.PI / 2, along = Math.sin(Math.floor(i / 4) * 3.9) * (this.arena.wall - 1), rise = this.reduced ? (i % 5) * .2 : (t * .35 + i * .17) % 2; steamPosition.setXYZ(i, Math.cos(a) * along - Math.sin(a) * (this.arena.wall - .8) + Math.sin(i + rise) * .25, .4 + rise, -Math.sin(a) * along - Math.cos(a) * (this.arena.wall - .8)); } steamPosition.needsUpdate = true;
     let count = 0, lc = 0, pc = 0, wc = 0, bossCount = 0, fc = 0, fangCount = 0, ec = 0, shellCount = 0, spineCount = 0, sacCount = 0, shadowCount = 0, impactCount = 0;
-    let skitterArtCount = 0, spitterArtCount = 0;
     let wingCount = 0, seamCount = 0;
     for (const e of s.enemies) {
       const scale = e.state === 'DYING' ? Math.max(.01, 1 - e.age / .35) : e.state === 'SPAWNING' ? Math.min(1, e.age / .65) : 1;
@@ -909,43 +788,10 @@ export class SurvivalWorld {
       const a = attackWindup ? Math.atan2(e.aimX, e.aimZ) : Math.atan2(target.x - e.x, target.z - e.z);
       const cos = Math.cos(a), sin = Math.sin(a);
       const skitter = e.kind === 'skitter', beetle = e.kind === 'carapace' || e.kind === 'maw', mantis = e.kind === 'stalker', acid = e.kind === 'spitter' || e.kind === 'brood';
-      const artPool = acid ? (this.spitterArtReady ? this.spitterArt : undefined) : (this.skitterArtReady ? this.skitterArt : undefined);
-      const shadowRadius = artPool ? e.radius * scale * (e.boss ? 1.55 : 1.12) : r;
-      this.instance(this.enemyShadows, shadowCount++, e.x, .025, e.z, shadowRadius * 1.3, shadowRadius * (arcade ? .62 : .42), shadowRadius * 1.3, a, -Math.PI / 2);
+      this.instance(this.enemyShadows, shadowCount++, e.x, .025, e.z, r * 1.3, r * (arcade ? .62 : .42), r * 1.3, a, -Math.PI / 2);
       const bossPhase = e.boss && e.hp <= e.maxHp / 2 ? 2 : 1;
       const flash = !this.reduced && e.hitFlash > 0;
       const color = flash ? 0xfff3d3 : e.burn > 0 ? 0xe68524 : e.boss && bossPhase === 2 ? 0x9e315e : beetle ? 0x6d1f35 : acid ? (arcade ? 0x4e8c29 : 0x287d4c) : mantis ? 0x8b2456 : e.boss ? 0x64247e : skitter ? (arcade ? 0x9b283e : 0x9b4b28) : 0x754034;
-      if (artPool) {
-        const pool = artPool;
-        const index = acid ? spitterArtCount++ : skitterArtCount++;
-        const base = e.radius * scale;
-        // Gameplay radii remain authoritative.  Only the illustrated card is
-        // enlarged so a skitter is roughly two thirds of the marine silhouette
-        // and a spitter reads immediately by its green sac.
-        const height = base * (e.boss ? 4.35 : acid ? 4.55 : beetle ? 4.1 : 4.3);
-        const aspect = acid ? this.spitterArtAspect : this.skitterArtAspect;
-        const lift = this.reduced ? 0 : Math.sin(t * (acid ? 4.5 : 9) + e.id * 1.73) * .025;
-        this.billboardInstance(pool, index, this.cameras[0], e.x, .06 + lift, e.z,
-          height * aspect, height, this.projectedAngle(a, this.cameras[0]));
-        pool.setColorAt(index, this.color.setHex(flash ? 0xffffff : e.burn > 0 ? 0xffb35f : e.boss && bossPhase === 2 ? 0xff96c2 : 0xffffff));
-        if (attackWindup) {
-          const warningWidth = e.kind === 'sovereign' ? 2.4 : e.kind === 'maw' ? 1.35 : .72;
-          const warningLength = e.kind === 'stalker' || e.kind === 'maw' ? 5.4 : 7.2;
-          this.instance(this.warnings, wc++, e.x, .075, e.z, warningWidth, 1, warningLength, a);
-        }
-        if (e.hitFlash > 0) {
-          const pieces = this.reduced ? 2 : 4;
-          const progress = 1 - Math.min(1, e.hitFlash / .12);
-          for (let j = 0; j < pieces; j++) {
-            const sparkAngle = e.id * 1.91 + j * Math.PI * 2 / pieces;
-            const distance = .16 + progress * (.42 + j * .08);
-            this.instance(this.impactSparks, impactCount, e.x + Math.cos(sparkAngle) * distance, .4 + Math.sin(progress * Math.PI) * .5,
-              e.z + Math.sin(sparkAngle) * distance, .055, .055, .18 + progress * .12, sparkAngle);
-            this.impactSparks.setColorAt(impactCount++, this.color.setHex(j % 2 ? 0xffb547 : 0xffffd2));
-          }
-        }
-        continue;
-      }
       const part = (pool: THREE.InstancedMesh, index: number, lx: number, y: number, lz: number, sx: number, sy: number, sz: number, turn = 0) => {
         this.instance(pool, index, e.x + cos * lx * r + sin * lz * r, y * r, e.z - sin * lx * r + cos * lz * r, sx * r, sy * r, sz * r, a + turn);
       };
@@ -1073,8 +919,6 @@ export class SurvivalWorld {
     this.finish(this.body, count, true); this.finish(this.heads, count, true); this.finish(this.cores, count, true); this.finish(this.fangs, fangCount); this.finish(this.legs, lc); this.finish(this.plates, pc, true); this.finish(this.warnings, wc);
     this.finish(this.bossParts, bossCount, true); this.finish(this.thoraxes, count, true); this.finish(this.feelers, fc); this.finish(this.eyes, ec, true); this.finish(this.elytra, shellCount, true); this.finish(this.spines, spineCount, true); this.finish(this.sacs, sacCount, true);
     this.finish(this.enemyShadows, shadowCount);
-    if (this.skitterArt) this.finish(this.skitterArt, skitterArtCount, true);
-    if (this.spitterArt) this.finish(this.spitterArt, spitterArtCount, true);
     if (this.spitterWings) this.finish(this.spitterWings, wingCount);
     if (this.shellSeams) this.finish(this.shellSeams, seamCount);
     let rc = 0;
