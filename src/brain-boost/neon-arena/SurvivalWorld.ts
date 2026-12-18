@@ -5,11 +5,34 @@ import { splitViewports, type Viewport } from './LocalControls';
 import { LEGACY_ARENA, type ArenaDefinition } from './ArenaDefinition';
 import { paintColonyFloor } from './ColonyFloor';
 import { COLONY_REACTOR_COLORS, COLONY_SECTORS } from './ColonySectors';
+import { ArcadeSpriteAnimator } from './ArcadeSpriteAnimator';
+import { buildSpriteAtlas, validateSpriteAtlasManifest, type SpriteAtlasManifest } from './SpriteAtlas';
+import marineAtlasUrl from './assets/arcade-atlas/marine-v1.png';
+import marineAtlasData from './assets/arcade-atlas/marine-v1.json';
+import beetleAtlasUrl from './assets/arcade-atlas/beetle-v1.png';
+import beetleAtlasData from './assets/arcade-atlas/beetle-v1.json';
+import acidWalk0 from './assets/industrial-rig/acid-walk-0.webp';
+import acidWalk1 from './assets/industrial-rig/acid-walk-1.webp';
+import acidWalk2 from './assets/industrial-rig/acid-walk-2.webp';
+import acidWalk3 from './assets/industrial-rig/acid-walk-3.webp';
+import reactorArt from './assets/industrial-rig/reactor.webp';
+import coolantArt from './assets/industrial-rig/coolant.webp';
+import cargoArt from './assets/industrial-rig/cargo.webp';
 
 const ARCADE_MARINE_URL = '/brain-boost/neon-arena/marine-arcade-pop.glb';
 
 const COLONY_CAMERA = { rise: 34, setback: 36 };
 const LEGACY_CAMERA = { rise: 48, setback: 8 };
+
+const ACID_FRAME_ANCHORS = [.49, .5, .505, .5] as const;
+type MarineSpriteState = keyof typeof marineAtlasData.animations;
+type BeetleSpriteState = keyof typeof beetleAtlasData.animations;
+const MARINE_ATLAS_MANIFEST = validateSpriteAtlasManifest(
+  marineAtlasData as SpriteAtlasManifest<MarineSpriteState>,
+);
+const BEETLE_ATLAS_MANIFEST = validateSpriteAtlasManifest(
+  beetleAtlasData as SpriteAtlasManifest<BeetleSpriteState>,
+);
 
 type MarineArmor = THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
 type MarineView = {
@@ -17,6 +40,13 @@ type MarineView = {
   armor?: MarineArmor; legs?: MarineArmor[]; visor?: THREE.Mesh; muzzle?: THREE.Mesh;
   torch: THREE.PointLight; flash: THREE.PointLight; flame: THREE.Group; shock: THREE.Mesh;
 };
+type AnimatedArt = {
+  sprite: THREE.Sprite; material: THREE.SpriteMaterial; frame: number;
+  id: number; x: number; z: number; distance: number; aspect?: number;
+  marineAnimator?: ArcadeSpriteAnimator<MarineSpriteState>;
+  beetleAnimator?: ArcadeSpriteAnimator<BeetleSpriteState>;
+};
+type PropArt = AnimatedArt & { baseHeight: number; phase: number; kind: 'reactor' | 'coolant' | 'freight' };
 
 /** Leaf-shaped wing with an inked outline, bright membrane and a raised spine. */
 function spitterWingGeometry() {
@@ -83,6 +113,13 @@ export class SurvivalWorld {
   private reactorCore?: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
   private landmarkLights: THREE.PointLight[] = [];
   private disposed = false;
+  private industrialArtReady = false;
+  private marineArt: AnimatedArt[] = [];
+  private enemyArt: AnimatedArt[] = [];
+  private propArt: PropArt[] = [];
+  private marineFrames: THREE.Texture[] = [];
+  private beetleFrames: THREE.Texture[] = [];
+  private acidFrames: THREE.Texture[] = [];
   private readonly cameraOffset: typeof COLONY_CAMERA;
   readonly groundProjection: number;
   private gun = new THREE.Group(); private boots: THREE.Mesh[] = []; private suit!: THREE.MeshStandardMaterial;
@@ -104,7 +141,96 @@ export class SurvivalWorld {
     this.cameraOffset = arena.id === 'colony' ? COLONY_CAMERA : LEGACY_CAMERA;
     this.groundProjection = this.cameraOffset.rise / Math.hypot(this.cameraOffset.rise, this.cameraOffset.setback);
     this.build();
-    if (arena.id === 'colony') void this.loadMarineArmor(invalidate);
+    if (arena.id === 'colony') {
+      void this.loadMarineArmor(invalidate);
+      void this.loadIndustrialArtRig(invalidate);
+    }
+  }
+  private async loadIndustrialArtRig(invalidate?: () => void) {
+    const loader = new THREE.TextureLoader();
+    const urls = [
+      marineAtlasUrl, beetleAtlasUrl,
+      acidWalk0, acidWalk1, acidWalk2, acidWalk3,
+      reactorArt, coolantArt, cargoArt,
+    ];
+    try {
+      const loaded = await Promise.all(urls.map(url => loader.loadAsync(url)));
+      if (this.disposed) { loaded.forEach(texture => this.releaseTexture(texture)); return; }
+      loaded.forEach((texture, index) => {
+        texture.colorSpace = THREE.SRGBColorSpace;
+        const actorArt = index < 6;
+        texture.minFilter = actorArt ? THREE.NearestFilter : THREE.LinearMipmapLinearFilter;
+        texture.magFilter = actorArt ? THREE.NearestFilter : THREE.LinearFilter;
+        texture.generateMipmaps = !actorArt;
+        texture.needsUpdate = true;
+        this.textures.add(texture);
+      });
+      const marineAtlas = buildSpriteAtlas(loaded[0], MARINE_ATLAS_MANIFEST);
+      const beetleAtlas = buildSpriteAtlas(loaded[1], BEETLE_ATLAS_MANIFEST);
+      this.marineFrames = [...marineAtlas.frames];
+      this.beetleFrames = [...beetleAtlas.frames];
+      this.acidFrames = loaded.slice(2, 6);
+      for (const texture of [...this.marineFrames, ...this.beetleFrames]) this.textures.add(texture);
+      const make = (texture: THREE.Texture, order: number, anchor = { x: .5, y: 0 }, aspect?: number): AnimatedArt => {
+        const material = this.mat(new THREE.SpriteMaterial({
+          map: texture, color: 0xffffff, transparent: true, alphaTest: .035,
+          depthTest: true, depthWrite: false, toneMapped: false,
+        }));
+        const sprite = new THREE.Sprite(material);
+        // The authored anchor is the exact point where feet or legs touch the
+        // deck. Transparent padding may extend below it without sinking art.
+        sprite.center.set(anchor.x, anchor.y);
+        sprite.renderOrder = order;
+        this.scene.add(sprite);
+        return { sprite, material, frame: -1, id: -1, x: 0, z: 0, distance: 0, aspect } satisfies AnimatedArt;
+      };
+      this.marineArt = this.marineViews.map((_, index) => {
+        const art = make(this.marineFrames[0], 9 + index, MARINE_ATLAS_MANIFEST.anchor, marineAtlas.aspect);
+        art.marineAnimator = new ArcadeSpriteAnimator<MarineSpriteState>(MARINE_ATLAS_MANIFEST, 'idle');
+        return art;
+      });
+      this.enemyArt = Array.from({ length: CONFIG.maxEnemies }, (_, index) => {
+        const art = make(this.beetleFrames[index % this.beetleFrames.length], 7,
+          BEETLE_ATLAS_MANIFEST.anchor, beetleAtlas.aspect);
+        art.beetleAnimator = new ArcadeSpriteAnimator<BeetleSpriteState>(BEETLE_ATLAS_MANIFEST, 'crawl');
+        return art;
+      });
+      const propTextures = { reactor: loaded[6], coolant: loaded[7], freight: loaded[8] };
+      this.propArt = this.arena.obstacles.map((obstacle, index) => {
+        const kind = obstacle.kind ?? 'freight';
+        const art = make(propTextures[kind], 4) as PropArt;
+        art.kind = kind;
+        art.phase = index * 1.73;
+        art.baseHeight = obstacle.radius * (kind === 'reactor' ? 4.15 : kind === 'coolant' ? 3.45 : 2.5);
+        art.x = obstacle.x; art.z = obstacle.z;
+        art.sprite.position.set(obstacle.x, .025, obstacle.z);
+        this.sizeArt(art, propTextures[kind], art.baseHeight, false);
+        return art;
+      });
+      // The procedural meshes remain a reliable loading fallback, then hand
+      // rendering over to the authored animated art once every texture exists.
+      this.scene.traverse(node => { if (node.name === 'colony-cover' || node.name.startsWith('colony-')) node.visible = false; });
+      if (this.reactorCore) this.reactorCore.visible = false;
+      for (const pool of [this.body, this.heads, this.legs, this.plates, this.bossParts, this.thoraxes,
+        this.feelers, this.eyes, this.elytra, this.cores, this.fangs, this.spines, this.sacs,
+        this.spitterWings, this.shellSeams]) if (pool) pool.visible = false;
+      this.industrialArtReady = true;
+      invalidate?.();
+    } catch (error) {
+      console.warn('[Neon Arena] No se pudo cargar el rig industrial animado.', error);
+    }
+  }
+  private sizeArt(art: AnimatedArt, texture: THREE.Texture, height: number, flip: boolean) {
+    const image = texture.image as { width?: number; height?: number };
+    const aspect = art.aspect ?? (image.width ?? 1) / Math.max(1, image.height ?? 1);
+    art.sprite.scale.set((flip ? -1 : 1) * height * aspect, height, 1);
+  }
+  private setArtFrame(art: AnimatedArt, frames: THREE.Texture[], frame: number, height: number, flip: boolean,
+    anchors: readonly number[] = []) {
+    const next = ((frame % frames.length) + frames.length) % frames.length;
+    if (art.frame !== next) { art.material.map = frames[next]; art.material.needsUpdate = true; art.frame = next; }
+    art.sprite.center.x = anchors[next] ?? .5;
+    this.sizeArt(art, frames[next], height, flip);
   }
   private async loadMarineArmor(invalidate?: () => void) {
     try {
@@ -226,6 +352,25 @@ export class SurvivalWorld {
     const normalMap = new THREE.DataTexture(normals, size, size), roughnessMap = new THREE.DataTexture(rough, size, size);
     for (const texture of [map, normalMap, roughnessMap]) { texture.wrapS = texture.wrapT = THREE.RepeatWrapping; texture.repeat.set(7, 7); texture.minFilter = THREE.LinearMipmapLinearFilter; texture.magFilter = THREE.LinearFilter; texture.generateMipmaps = true; texture.needsUpdate = true; this.textures.add(texture); }
     return { map, normalMap, roughnessMap };
+  }
+  private softShadowTexture() {
+    const size = 128, canvas = document.createElement('canvas');
+    canvas.width = canvas.height = size;
+    const ctx = canvas.getContext('2d')!;
+    const gradient = ctx.createRadialGradient(size / 2, size / 2, 2, size / 2, size / 2, size / 2);
+    gradient.addColorStop(0, 'rgba(255,255,255,.94)');
+    gradient.addColorStop(.42, 'rgba(255,255,255,.72)');
+    gradient.addColorStop(.74, 'rgba(255,255,255,.22)');
+    gradient.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = gradient;
+    ctx.fillRect(0, 0, size, size);
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.minFilter = THREE.LinearMipmapLinearFilter;
+    texture.magFilter = THREE.LinearFilter;
+    texture.generateMipmaps = true;
+    texture.needsUpdate = true;
+    this.textures.add(texture);
+    return texture;
   }
   private colonyFloor() {
     const canvas = document.createElement('canvas');
@@ -502,7 +647,10 @@ export class SurvivalWorld {
     }
     this.finish(contamination, 18); this.finish(roots, 48); this.finish(eggs, 24, true);
     this.contamination = contamination; this.roots = roots; this.eggs = eggs;
-    this.contact = this.pool(this.geo(new THREE.CircleGeometry(1, 24)), this.mat(new THREE.MeshBasicMaterial({ color: 0x020709, transparent: true, opacity: .4, depthWrite: false })), this.arena.obstacles.length + 2);
+    const softShadow = this.softShadowTexture();
+    this.contact = this.pool(this.geo(new THREE.CircleGeometry(1, 32)), this.mat(new THREE.MeshBasicMaterial({
+      map: softShadow, color: 0x010205, transparent: true, opacity: .56, alphaTest: .008, depthWrite: false,
+    })), this.arena.obstacles.length + 6);
     const steamGeometry = this.geo(new THREE.BufferGeometry()); steamGeometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(32 * 3), 3));
     this.steam = new THREE.Points(steamGeometry, this.mat(new THREE.PointsMaterial({ color: 0x92c1c7, size: .55, transparent: true, opacity: .12, depthWrite: false, sizeAttenuation: true }))); this.steam.frustumCulled = false; this.scene.add(this.steam);
     const coil = this.geo(new THREE.TorusGeometry(1, .045, 5, 28));
@@ -591,7 +739,9 @@ export class SurvivalWorld {
     this.warnings = this.pool(this.geo(directionalWarningGeometry()), this.mat(new THREE.MeshBasicMaterial({ color: 0xff334f, transparent: true, opacity: .86, depthWrite: false, toneMapped: false })), CONFIG.maxEnemies);
     this.impactSparks = this.pool(this.geo(new THREE.TetrahedronGeometry(1)), this.mat(new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false })), (CONFIG.maxEnemies + CONFIG.maxEvents) * 4);
     this.stains = this.pool(this.geo(new THREE.CircleGeometry(1, 9)), this.mat(new THREE.MeshBasicMaterial({ color: 0x542c1e, transparent: true, opacity: .48, depthWrite: false })), 80);
-    this.enemyShadows = this.pool(this.geo(new THREE.CircleGeometry(1, 16)), this.mat(new THREE.MeshBasicMaterial({ color: 0x020608, transparent: true, opacity: .38, depthWrite: false })), CONFIG.maxEnemies);
+    this.enemyShadows = this.pool(this.geo(new THREE.CircleGeometry(1, 24)), this.mat(new THREE.MeshBasicMaterial({
+      map: softShadow, color: 0x010205, transparent: true, opacity: .5, alphaTest: .008, depthWrite: false,
+    })), CONFIG.maxEnemies);
     this.blasts = this.pool(sphere, this.mat(new THREE.MeshBasicMaterial({ color: 0xff9922, transparent: true, opacity: .4, depthWrite: false, blending: THREE.AdditiveBlending })), CONFIG.maxEvents);
     this.shock = this.mesh(this.geo(segmentedShockGeometry()), cyan, this.scene); this.shock.rotation.x = Math.PI / 2;
     // Layered flame: orange pressure envelope, hot yellow body and white core.
@@ -717,6 +867,15 @@ export class SurvivalWorld {
       const base = COLONY_REACTOR_COLORS[s.mapPhase % COLONY_REACTOR_COLORS.length];
       this.reactorCore.material.color.set(base).lerp(this.color.setHex(0xffb4c6), pulse);
     }
+    if (this.industrialArtReady) for (const prop of this.propArt) {
+      const breathe = this.reduced ? 1 : prop.kind === 'reactor'
+        ? 1 + Math.sin(t * 2.35 + prop.phase) * .018
+        : prop.kind === 'coolant' ? 1 + Math.sin(t * 1.55 + prop.phase) * .009 : 1;
+      this.sizeArt(prop, prop.material.map!, prop.baseHeight * breathe, false);
+      prop.sprite.position.set(prop.x, .025 + (prop.kind === 'reactor' ? Math.sin(t * 2.35 + prop.phase) * .025 : 0), prop.z);
+      prop.material.opacity = prop.kind === 'reactor' ? .96 + Math.sin(t * 3.1 + prop.phase) * .04 : 1;
+      prop.sprite.visible = true;
+    }
     const living = s.players.filter(p => p.health > 0);
     const critical = living.length > 0 && living.some(p => p.health < 32);
     const fog = this.scene.fog;
@@ -725,8 +884,9 @@ export class SurvivalWorld {
       fog.density = (arcade ? .004 : .008) + tension + (!this.reduced ? Math.sin(t * .7) * .00035 : 0);
     }
     this.marineViews.forEach((view, i) => {
-      const p = s.players[i]; view.body.visible = !!p; view.torch.visible = !!p; view.flash.visible = !!p;
-      if (!p) { view.flame.visible = view.shock.visible = false; if (view.muzzle) view.muzzle.visible = false; return; }
+      const p = s.players[i]; view.body.visible = !!p && !this.industrialArtReady; view.torch.visible = !!p; view.flash.visible = !!p;
+      const art = this.marineArt[i];
+      if (!p) { if (art) art.sprite.visible = false; view.flame.visible = view.shock.visible = false; if (view.muzzle) view.muzzle.visible = false; return; }
       const follow = p.health > 0 ? p : s.nearestPlayer(p.x, p.z), frame = this.frames[i], camera = this.cameras[i];
       const maxX = Math.max(0, this.arena.wall - frame.width / 2), maxZ = this.cameraTravelZ(frame.height);
       const compositionX = arcade && s.players.length === 1 ? follow.x * .88 : follow.x;
@@ -747,10 +907,32 @@ export class SurvivalWorld {
         view.armor.rotation.y = view.gun.rotation.y;
         if (view.visor) view.visor.visible = p.health > 0;
       }
-      const moving = s.phase === 'PLAYING' && p.health > 0 && Math.hypot(p.x - frame.lastPlayer.x, p.z - frame.lastPlayer.y) > .001; frame.lastPlayer.set(p.x, p.z);
+      const travelled = Math.hypot(p.x - frame.lastPlayer.x, p.z - frame.lastPlayer.y);
+      const moving = s.phase === 'PLAYING' && p.health > 0 && travelled > .001;
+      frame.lastPlayer.set(p.x, p.z);
       const stride = this.reduced || !moving ? 0 : Math.sin(t * 14);
       const stepLift = this.reduced || !moving ? 0 : Math.abs(Math.sin(t * 14)) * .035;
       view.body.position.set(p.x, p.health > 0 ? stepLift : -.1, p.z);
+      if (art && this.industrialArtReady) {
+        art.distance += moving ? travelled : 0;
+        const firing = p.health > 0 && p.input.firing;
+        const state: MarineSpriteState = p.health <= 0 ? 'death'
+          : p.invulnerable > .48 ? 'hit'
+            : moving && firing ? 'walk_fire' : moving ? 'walk' : firing ? 'fire' : 'idle';
+        // Gameplay owns the state; the atlas machine owns cadence. The speed
+        // multiplier follows real displacement, preventing treadmill sliding.
+        const animator = art.marineAnimator!;
+        animator.setState(this.reduced && moving ? (firing ? 'fire' : 'idle') : state);
+        const speed = dt > 0 && moving ? travelled / dt / CONFIG.playerSpeed : 1;
+        const animationFrame = animator.update(dt, Math.max(.65, Math.min(1.35, speed)));
+        this.setArtFrame(art, this.marineFrames, animationFrame, p.health > 0 ? 2.62 : 2.45,
+          Math.cos(p.fireAngle) < 0);
+        art.sprite.position.set(p.x, .032, p.z);
+        art.sprite.visible = true;
+        art.material.rotation = 0;
+        art.material.opacity = p.health > 0 ? 1 : .5;
+        art.material.color.setHex(p.invulnerable > 0 ? 0xffb39f : p.shield > 0 ? 0xc8ffff : i ? 0xffd2bd : 0xffffff);
+      }
       if (view.legs) {
         view.legs.forEach((leg, j) => {
           leg.rotation.x = stride * (j ? -.43 : .43);
@@ -769,8 +951,27 @@ export class SurvivalWorld {
       view.torch.distance = critical ? 11.5 : 14;
     });
     let shadows = 0;
-    if (!arcade) for (const o of this.arena.obstacles) this.instance(this.contact, shadows++, o.x + .15, .025, o.z + .1, o.radius * 1.15, o.radius * 1.15, 1, 0, -Math.PI / 2);
-    for (const p of s.players) this.instance(this.contact, shadows++, p.x, .028, p.z, .65, .65, 1, 0, -Math.PI / 2);
+    for (const o of this.arena.obstacles) {
+      const wide = arcade ? o.kind === 'freight' ? 1.62 : o.kind === 'coolant' ? 1.34 : 1.18 : 1.15;
+      const deep = arcade ? o.kind === 'freight' ? .72 : .84 : 1.15;
+      this.instance(this.contact, shadows++, o.x + .12, .022, o.z + .18, o.radius * wide, o.radius * deep, 1, 0, -Math.PI / 2);
+    }
+    for (const [playerIndex, p] of s.players.entries()) {
+      const art = this.marineArt[playerIndex], cycle = art?.frame ?? 0;
+      const stance = [1, .9, .84, .91, 1, .9, .84, .91][cycle] ?? 1;
+      this.instance(this.contact, shadows++, p.x, .027, p.z + .08, .92 * stance, .42 * (.9 + stance * .1), 1, 0, -Math.PI / 2);
+      const strideByFrame = [-.18, -.1, 0, .12, .2, .1, 0, -.12][cycle] ?? 0;
+      const footContact = [1, 2, 3].includes(cycle) ? [.34, 1]
+        : [5, 6, 7].includes(cycle) ? [1, .34] : [1, 1];
+      for (const [foot, side] of [-1, 1].entries()) {
+        const forward = strideByFrame * side, lateral = .17 * side;
+        const cos = Math.cos(p.heading), sin = Math.sin(p.heading);
+        const x = p.x + cos * forward - sin * lateral;
+        const z = p.z + sin * forward + cos * lateral;
+        const contact = footContact[foot] ?? 1;
+        this.instance(this.contact, shadows++, x, .029, z, .29 * contact, .13 * contact, 1, p.heading, -Math.PI / 2);
+      }
+    }
     this.finish(this.contact, shadows);
     const steamPosition = this.steam.geometry.getAttribute('position') as THREE.BufferAttribute;
     for (let i = 0; i < 32; i++) { const side = i % 4, a = side * Math.PI / 2, along = Math.sin(Math.floor(i / 4) * 3.9) * (this.arena.wall - 1), rise = this.reduced ? (i % 5) * .2 : (t * .35 + i * .17) % 2; steamPosition.setXYZ(i, Math.cos(a) * along - Math.sin(a) * (this.arena.wall - .8) + Math.sin(i + rise) * .25, .4 + rise, -Math.sin(a) * along - Math.cos(a) * (this.arena.wall - .8)); } steamPosition.needsUpdate = true;
@@ -788,7 +989,40 @@ export class SurvivalWorld {
       const a = attackWindup ? Math.atan2(e.aimX, e.aimZ) : Math.atan2(target.x - e.x, target.z - e.z);
       const cos = Math.cos(a), sin = Math.sin(a);
       const skitter = e.kind === 'skitter', beetle = e.kind === 'carapace' || e.kind === 'maw', mantis = e.kind === 'stalker', acid = e.kind === 'spitter' || e.kind === 'brood';
-      this.instance(this.enemyShadows, shadowCount++, e.x, .025, e.z, r * 1.3, r * (arcade ? .62 : .42), r * 1.3, a, -Math.PI / 2);
+      if (this.industrialArtReady) {
+        const art = this.enemyArt[count];
+        if (art.id !== e.id) {
+          art.id = e.id; art.x = e.x; art.z = e.z; art.distance = 0;
+          art.beetleAnimator?.setState('crawl', true);
+        }
+        else {
+          art.distance += Math.hypot(e.x - art.x, e.z - art.z);
+          art.x = e.x; art.z = e.z;
+        }
+        const frames = acid ? this.acidFrames : this.beetleFrames;
+        let crawlFrame: number;
+        if (acid) crawlFrame = spitterWindup ? 2 : this.reduced ? 0
+          : Math.floor(art.distance * (skitter ? 2.05 : 1.45) + e.id) % this.acidFrames.length;
+        else {
+          const state: BeetleSpriteState = e.state === 'DYING' ? 'death' : e.hitFlash > 0 ? 'hit'
+            : attackWindup ? 'attack' : e.state === 'SPAWNING' ? 'idle' : 'crawl';
+          const animator = art.beetleAnimator!;
+          animator.setState(this.reduced && state === 'crawl' ? 'idle' : state);
+          crawlFrame = animator.update(dt, skitter ? 1.25 : e.boss ? .78 : 1);
+        }
+        const artHeight = r * (acid ? 2.55 : 2.25) * (e.boss ? 1.25 : 1);
+        this.setArtFrame(art, frames, crawlFrame, artHeight, Math.sin(a) < 0,
+          acid ? ACID_FRAME_ANCHORS : undefined);
+        art.sprite.position.set(e.x, .03, e.z);
+        art.sprite.visible = true;
+        art.material.rotation = 0;
+        art.material.opacity = e.state === 'DYING' ? scale : 1;
+        art.material.color.setHex(e.hitFlash > 0 ? 0xffffff : e.burn > 0 ? 0xffc078 : 0xffffff);
+      }
+      const crawlContact = this.industrialArtReady ? [1, .94, .88, .9, .96, .9][this.enemyArt[count]?.frame ?? 0] ?? 1 : 1;
+      this.instance(this.enemyShadows, shadowCount++, e.x, .026, e.z + r * .08,
+        r * (arcade ? 1.72 : 1.3) * crawlContact, r * (arcade ? .58 : .42) * crawlContact,
+        r * 1.3, a, -Math.PI / 2);
       const bossPhase = e.boss && e.hp <= e.maxHp / 2 ? 2 : 1;
       const flash = !this.reduced && e.hitFlash > 0;
       const color = flash ? 0xfff3d3 : e.burn > 0 ? 0xe68524 : e.boss && bossPhase === 2 ? 0x9e315e : beetle ? 0x6d1f35 : acid ? (arcade ? 0x4e8c29 : 0x287d4c) : mantis ? 0x8b2456 : e.boss ? 0x64247e : skitter ? (arcade ? 0x9b283e : 0x9b4b28) : 0x754034;
@@ -921,6 +1155,7 @@ export class SurvivalWorld {
     this.finish(this.enemyShadows, shadowCount);
     if (this.spitterWings) this.finish(this.spitterWings, wingCount);
     if (this.shellSeams) this.finish(this.shellSeams, seamCount);
+    if (this.industrialArtReady) for (let i = count; i < this.enemyArt.length; i++) this.enemyArt[i].sprite.visible = false;
     let rc = 0;
     for (const p of s.players) {
       const target = s.enemies.find(e => e.id === p.targetId && e.state === 'ADVANCING');

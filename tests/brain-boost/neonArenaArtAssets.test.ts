@@ -5,12 +5,33 @@ import test from 'node:test';
 const worldPath = 'src/brain-boost/neon-arena/SurvivalWorld.ts';
 const worldSource = readFileSync(worldPath, 'utf8');
 
-test('la colonia renderiza actores y maquinaria como volúmenes 3D animables', () => {
-  assert.doesNotMatch(worldSource, /THREE\.(?:Sprite|SpriteMaterial)/, 'las entidades no deben volver a ser tarjetas de cámara');
-  assert.doesNotMatch(worldSource, /assets\/(?:marine|skitter|spitter|reactor|coolant|cargo)-industrial/, 'el mundo no debe sustituir volúmenes por recortes WebP');
-  assert.match(worldSource, /loadMarineArmor/, 'el marine debe cargar su modelo articulado');
-  assert.match(worldSource, /colonyLegSegment/, 'los insectos deben conservar patas segmentadas');
-  assert.match(worldSource, /buildColonyCover/, 'la maquinaria debe conservar profundidad y coincidir con sus colisiones');
+test('la colonia usa arte industrial animado con pivote físico de suelo', () => {
+  assert.match(worldSource, /loadIndustrialArtRig/, 'el mundo debe cargar el rig 2.5D de producción');
+  assert.match(worldSource, /sprite\.center\.set\(anchor\.x, anchor\.y\)/, 'cada actor necesita el pivote de suelo escrito en su atlas');
+  assert.match(worldSource, /art\.distance \+=/, 'el ciclo debe avanzar con distancia recorrida y no patinar');
+  assert.match(worldSource, /material\.rotation = 0/, 'el personaje no debe rotar la tarjeta y atravesar el piso');
+  assert.match(worldSource, /marine-v1\.png/, 'el marine necesita un atlas coherente de ocho poses');
+  assert.match(worldSource, /beetle-v1\.png/, 'el escarabajo necesita un atlas coherente de seis poses');
+  assert.match(worldSource, /acid-walk-3\.webp/, 'el insecto ácido necesita cuatro poses de patas y carga');
+});
+
+test('la marcha conserva registro de torso y contacto de pies al estilo arcade', () => {
+  assert.match(worldSource, /ArcadeSpriteAnimator/, 'la cadencia debe vivir en una máquina de estados y no en una agitación de tarjeta');
+  assert.match(worldSource, /walk_fire/, 'mover y disparar debe ser un estado visual explícito');
+  assert.match(worldSource, /sprite\.center\.x = anchors\[next\]/, 'el pivote horizontal debe cambiar con el margen transparente de cada cuadro');
+  assert.match(worldSource, /strideByFrame/, 'cada cuadro debe alternar el apoyo físico de los pies');
+  assert.match(worldSource, /footContact/, 'el pie elevado debe perder sombra mientras el pie de apoyo permanece pegado al suelo');
+  assert.match(worldSource, /softShadowTexture/, 'actores y maquinaria necesitan sombras de contacto suaves');
+  assert.match(worldSource, /o\.kind === 'freight'/, 'la sombra ambiental debe respetar la huella de cada máquina');
+});
+
+test('los objetos ambientales conservan arte, animación y colisiones', () => {
+  for (const file of ['reactor.webp', 'coolant.webp', 'cargo.webp']) {
+    const path = `src/brain-boost/neon-arena/assets/industrial-rig/${file}`;
+    assert.ok(statSync(path).size > 50_000, `${file} debe ser un activo de producción`);
+  }
+  assert.match(worldSource, /prop\.kind === 'reactor'/, 'el reactor debe pulsar sin mover su base');
+  assert.match(worldSource, /this\.arena\.obstacles\.map/, 'el arte ambiental debe usar los obstáculos físicos existentes');
 });
 
 test('el marine GLB contiene cuerpo, rifle y dos piernas independientes', () => {

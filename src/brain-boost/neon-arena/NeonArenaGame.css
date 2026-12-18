@@ -3,7 +3,7 @@
 .na-toolbar b{font-size:14px;letter-spacing:.14em}.na-toolbar small{display:block;font-size:8px;letter-spacing:.12em;color:var(--na-muted);margin-top:4px}.na-window-actions{display:flex;flex-wrap:wrap;gap:6px}
 .na-toolbar button { display: flex; align-items: center; justify-content: center; gap: 5px; }
 .na-game button{border:1px solid var(--na-rim);border-radius:5px;background:var(--na-panel);color:var(--na-cream);padding:10px 12px;min-height:44px;font-size:11px;font-weight:700;cursor:pointer}.na-game button:hover{background:var(--na-panel-raised);border-color:var(--na-peach)}.na-game button:focus-visible{outline:2px solid var(--na-peach);outline-offset:3px}.na-game button:disabled{opacity:.5;cursor:default}.na-game button[aria-pressed=true]{border-color:#dfa77d;background:#53364a;color:var(--na-cream)}
-.na-stage{position:relative;isolation:isolate;height:clamp(420px,65dvh,740px);min-width:0;overflow:hidden;background:var(--na-ink);-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}.na-canvas{position:absolute;inset:0}.na-canvas canvas{display:block;width:100%;height:100%;touch-action:none;-webkit-touch-callout:none}.na-stage[data-playing=true] canvas{cursor:crosshair}
+.na-stage{position:relative;isolation:isolate;height:clamp(420px,65dvh,740px);min-width:0;overflow:hidden;background:var(--na-ink);-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}.na-canvas{position:absolute;inset:0}.na-canvas canvas{display:block;width:100%;height:100%;touch-action:none;-webkit-touch-callout:none;image-rendering:pixelated;image-rendering:crisp-edges}.na-stage[data-playing=true] canvas{cursor:crosshair}
 .na-combat-status {
   position: absolute;
   inset: 8px 10px auto;
