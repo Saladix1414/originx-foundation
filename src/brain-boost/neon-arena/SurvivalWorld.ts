@@ -1,42 +1,136 @@
+import { COLONY_MARINE_MUZZLE, paintColonyMarineAtlas } from './ColonyMarineArt';
+import reactorCyan from './assets/industrial-rig/reactor-cyan.webp';
+import reactorAmber from './assets/industrial-rig/reactor-amber.webp';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { CONFIG, type GameSimulation } from './GameSimulation';
+import { BURROW_RADIUS, CONFIG, WEB_RADIUS, type GameSimulation } from './GameSimulation';
+import { paintAcidProjectile, paintColonyInsectAtlas } from './ColonyInsectArt';
+import { firstBlockTime, WEAPONS } from './SurvivalRules';
 import { splitViewports, type Viewport } from './LocalControls';
-import { LEGACY_ARENA, type ArenaDefinition } from './ArenaDefinition';
-import { paintColonyFloor } from './ColonyFloor';
+import { colonyPropFootZ, LEGACY_ARENA, type ArenaDefinition } from './ArenaDefinition';
+import { colonyCoverProfile, paintColonyCargo, paintColonyFloor } from './ColonyFloor';
 import { COLONY_REACTOR_COLORS, COLONY_SECTORS } from './ColonySectors';
+import { ColonyLighting } from './ColonyLighting';
+import { ArcadeSpriteAnimator } from './ArcadeSpriteAnimator';
+import { buildSpriteAtlas, validateSpriteAtlasManifest, type SpriteAtlasManifest } from './SpriteAtlas';
+import { ArcadeGait } from './ArcadeGait';
+import marineAtlasUrl from './assets/arcade-atlas/marine-v2.png';
+import marineAtlasData from './assets/arcade-atlas/marine-v2.json';
+import beetleAtlasUrl from './assets/arcade-atlas/beetle-chitin-v2.png';
+import beetleAtlasData from './assets/arcade-atlas/beetle-v1.json';
+import acidAtlasUrl from './assets/arcade-atlas/acid-v1.png';
+import acidAtlasData from './assets/arcade-atlas/acid-v1.json';
+import coolantArt from './assets/industrial-rig/coolant.webp';
+import cargoTallArt from './assets/industrial-rig/cargo-tall.webp';
+import cargoStrappedArt from './assets/industrial-rig/cargo-strapped.webp';
+import colonyReactorArt from './assets/industrial-rig/colony-reactor-illustrated.webp';
+import colonyCargoArt from './assets/industrial-rig/colony-cargo-illustrated.webp';
+
+function amberReactorCanvas(image: HTMLImageElement) {
+  const canvas = document.createElement('canvas');
+  canvas.width = image.width;
+  canvas.height = image.height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  ctx.drawImage(image, 0, 0);
+  const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  const rgba = pixels.data;
+  for (let i = 0; i < rgba.length; i += 4) {
+    const green = rgba[i + 1];
+    // Preserve the purple casing and the orange warning paint.
+    const strength = Math.min(1, Math.max(0, (green - Math.max(rgba[i], rgba[i + 2]) - 8) / 27));
+    if (strength === 0 || rgba[i + 3] === 0) continue;
+    rgba[i] += (Math.min(255, green * 1.12) - rgba[i]) * strength;
+    rgba[i + 1] += (green * .69 - green) * strength;
+    rgba[i + 2] += (rgba[i + 2] * .48 - rgba[i + 2]) * strength;
+  }
+  ctx.putImageData(pixels, 0, 0);
+  return canvas;
+}
+
 
 const ARCADE_MARINE_URL = '/brain-boost/neon-arena/marine-arcade-pop.glb';
 
-const COLONY_CAMERA = { rise: 34, setback: 36 };
+const COLONY_CAMERA = { rise: 39, setback: 34 };
 const LEGACY_CAMERA = { rise: 48, setback: 8 };
+
+type MarineSpriteState = keyof typeof marineAtlasData.animations;
+type BeetleSpriteState = keyof typeof beetleAtlasData.animations;
+type AcidSpriteState = keyof typeof acidAtlasData.animations;
+const MARINE_ATLAS_MANIFEST = validateSpriteAtlasManifest(
+  marineAtlasData as SpriteAtlasManifest<MarineSpriteState>,
+);
+const BEETLE_ATLAS_MANIFEST = validateSpriteAtlasManifest(
+  beetleAtlasData as SpriteAtlasManifest<BeetleSpriteState>,
+);
+const ACID_ATLAS_MANIFEST = validateSpriteAtlasManifest(
+  acidAtlasData as SpriteAtlasManifest<AcidSpriteState>,
+);
 
 type MarineArmor = THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
 type MarineView = {
   body: THREE.Group; gun: THREE.Group; boots: THREE.Mesh[]; suit: THREE.MeshStandardMaterial;
-  armor?: MarineArmor; legs?: MarineArmor[]; visor?: THREE.Mesh; muzzle?: THREE.Mesh;
-  torch: THREE.PointLight; flash: THREE.PointLight; flame: THREE.Group; shock: THREE.Mesh;
+  armor?: MarineArmor; legs?: MarineArmor[]; visor?: THREE.Mesh; muzzle?: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
+  torch: THREE.PointLight; flash: THREE.PointLight; shock: THREE.Mesh;
 };
+type AnimatedArt = {
+  sprite: THREE.Sprite; material: THREE.SpriteMaterial; frame: number;
+  x: number; z: number; gait: ArcadeGait; aspect?: number;
+  marineAnimator?: ArcadeSpriteAnimator<MarineSpriteState>;
+  beetleAnimator?: ArcadeSpriteAnimator<BeetleSpriteState>;
+  acidAnimator?: ArcadeSpriteAnimator<AcidSpriteState>;
+  wings?: THREE.InstancedMesh;
+};
+type MarineArt = AnimatedArt & { torso: THREE.Sprite };
+type PropArt = AnimatedArt & { kind: 'reactor' | 'coolant' | 'freight'; alternate?: THREE.Texture; primary: THREE.Texture };
+const MARINE_ART_HEIGHT = 2.62;
+const MARINE_FEET = .10;
+const MARINE_WAIST = .43;
+// Muzzle pixel of each 128×128 cell, measured from the top left in the unmirrored atlas.
+const MARINE_MUZZLES = [[112, 44], [111, 47], [111, 47], [112, 45],
+  [112, 45], [112, 47], [112, 47], [112, 45], [112, 47], [100, 39], [96, 31], [115, 106]] as const;
+const BEETLE_CONTACT = [11, 12, 12, 13, 10, 11];
+const ACID_CONTACT = [19, 19, 19, 25, 26, 25];
+const BEETLE_SHADOW_PROFILE = [1, .96, .9, .94, .98, .93];
+const ACID_SHADOW_PROFILE = [1, .95, .89, .93, .97, .88];
 
-/** Leaf-shaped wing with an inked outline, bright membrane and a raised spine. */
+/** Leaf-shaped wing with an inked outline and veins over a green membrane. */
 function spitterWingGeometry() {
   const contour = [[0, 0], [-.27, -.24], [-.33, -.61], [-.18, -.9], [0, -1], [.18, -.9], [.33, -.61], [.27, -.24]];
   const positions: number[] = [], colors: number[] = [], faces: number[] = [];
-  const ink = new THREE.Color(0x221c2d), membrane = new THREE.Color(0xcced70);
+  const ink = new THREE.Color(0x22282a);
+  const membrane = new THREE.Color(0x96b854);
+  const vein = new THREE.Color(0x526734);
+  const surface = (z: number) => .028 - z * .48;
   for (const [x, z] of contour) {
     positions.push(x, -z * .48, z);
     colors.push(ink.r, ink.g, ink.b);
   }
   for (const [x, z] of contour) {
     const innerZ = -.48 + (z + .48) * .87;
-    positions.push(x * .8, .028 - innerZ * .48, innerZ);
+    positions.push(x * .8, surface(innerZ), innerZ);
     colors.push(membrane.r, membrane.g, membrane.b);
   }
-  positions.push(0, .35, -.47);
-  colors.push(.68, .8, .27);
+  positions.push(0, surface(-.47), -.47);
+  colors.push(membrane.r * .9, membrane.g * .9, membrane.b * .9);
   for (let i = 0; i < contour.length; i++) {
     const j = (i + 1) % contour.length, inner = i + contour.length, nextInner = j + contour.length;
     faces.push(i, j, inner, j, nextInner, inner, inner, nextInner, 2 * contour.length);
+  }
+  const addVein = (x0: number, z0: number, x1: number, z1: number, width: number) => {
+    const start = positions.length / 3;
+    const length = Math.hypot(x1 - x0, z1 - z0);
+    const dx = (z1 - z0) * width / length, dz = (x0 - x1) * width / length;
+    for (const [x, z] of [[x0 + dx, z0 + dz], [x0 - dx, z0 - dz], [x1 - dx, z1 - dz], [x1 + dx, z1 + dz]]) {
+      positions.push(x, surface(z) + .012, z);
+      colors.push(vein.r, vein.g, vein.b);
+    }
+    faces.push(start, start + 1, start + 2, start, start + 2, start + 3);
+  };
+  addVein(0, -.13, 0, -.88, .018);
+  for (const side of [-1, 1]) {
+    addVein(0, -.28, side * .20, -.51, .014);
+    addVein(0, -.5, side * .17, -.7, .013);
   }
   const wing = new THREE.BufferGeometry();
   wing.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
@@ -70,8 +164,87 @@ function segmentedShockGeometry() {
   return ring;
 }
 
+/** Baked once from the existing hand-drawn textures. Preserve ink and alpha. */
+function copperCarapaceTexture(source: THREE.Texture) {
+  const image = source.image as HTMLImageElement;
+  const canvas = document.createElement('canvas');
+  canvas.width = image.width;
+  canvas.height = image.height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return source;
+  ctx.drawImage(image, 0, 0);
+  const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  const rgba = pixels.data;
+  for (let i = 0; i < rgba.length; i += 4) {
+    if (rgba[i + 3] === 0) continue;
+    const r = rgba[i], g = rgba[i + 1], b = rgba[i + 2];
+    if (r > 68 && r - Math.max(g, b) > 22) {
+      const shell = (r - Math.max(g, b)) * .58;
+      rgba[i + 1] = g + shell;
+      rgba[i + 2] = Math.min(b, g + shell * .27);
+    }
+
+  }
+  ctx.putImageData(pixels, 0, 0);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.minFilter = source.minFilter;
+  texture.magFilter = source.magFilter;
+  texture.generateMipmaps = source.generateMipmaps;
+  return texture;
+}
+
+function floorRing(inner: number, outer: number, segments: number) {
+  const pieces = Array.from({ length: segments }, (_, index) =>
+    new THREE.RingGeometry(inner, outer, 5, 1, index * 2 * Math.PI / segments, 2 * Math.PI / segments * .69));
+  const ring = mergeGeometries(pieces).rotateX(-Math.PI / 2);
+  pieces.forEach(piece => piece.dispose());
+  return ring;
+}
+
+function burrowRingGeometry() {
+  const outer = floorRing(.95, 1, 14);
+  const inner = floorRing(.87, .90, 10).rotateY(Math.PI / 12);
+  const geometry = mergeGeometries([outer, inner])!;
+  outer.dispose();
+  inner.dispose();
+  return geometry;
+}
+
+function warningIconGeometry() {
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute([
+    0, 0, -.44, -.4, 0, .26, .4, 0, .26,
+    -.047, .004, -.20, -.033, .004, .035, .033, .004, .035,
+    -.047, .004, -.20, .033, .004, .035, .047, .004, -.20,
+    -.031, .004, .1, -.031, .004, .163, .031, .004, .163,
+    -.031, .004, .1, .031, .004, .163, .031, .004, .1,
+  ], 3));
+  const panel = new THREE.Color(0xff6256), ink = new THREE.Color(0x4f2133);
+  const colors = Array.from({ length: 15 }, (_, vertex) => (vertex < 3 ? panel : ink).toArray()).flat();
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  return geometry;
+}
+
+/** Camera-facing burst. The white center stays on the barrel, with orange rays extending forwards. */
+function muzzleFlashGeometry() {
+  const outline = [[-.03, 0], [.09, -.19], [.48, -.38], [.31, -.16], [.76, -.23],
+    [.51, -.067], [1.7, 0], [.51, .067], [.76, .23], [.31, .16], [.48, .38], [.09, .19]];
+  const positions: number[] = [], colors: number[] = [];
+  const hot = new THREE.Color(0xffffec), edge = new THREE.Color(0xffcc73);
+  for (let i = 0; i < outline.length; i++) {
+    positions.push(.08, 0, 0, ...outline[i], 0, ...outline[(i + 1) % outline.length], 0);
+    colors.push(hot.r, hot.g, hot.b, edge.r, edge.g, edge.b, edge.r, edge.g, edge.b);
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  return geometry;
+}
+
 /** All world geometry is shared or instanced; combat is read-only here. */
 export class SurvivalWorld {
+  private colonyLighting?: ColonyLighting;
   readonly scene = new THREE.Scene();
   readonly camera = new THREE.OrthographicCamera(-22, 22, 22, -22, .1, 130);
   readonly cameras = [this.camera, this.camera.clone()];
@@ -83,28 +256,224 @@ export class SurvivalWorld {
   private reactorCore?: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
   private landmarkLights: THREE.PointLight[] = [];
   private disposed = false;
+  private industrialArtReady = false;
+  private marineArt: MarineArt[] = [];
+  private paintedMarine = false;
+  private paintedSpitter = false;
+  private readonly marineAimRoll = [0, 0];
+  private readonly barrelAngles = [0, 0];
+  private readonly barrelPoints = [new THREE.Vector3(), new THREE.Vector3()];
+  private readonly shotOrigins = new Map<number, { x: number; y: number; z: number; dx: number; dz: number }>();
+  private marineLayers!: { lower: THREE.Texture[][]; upper: THREE.Texture[][] };
+  private readonly enemyArt = new Map<number, AnimatedArt>();
+  private freeEnemyArt: AnimatedArt[] = [];
+  private readonly visibleEnemyIds = new Set<number>();
+  private propArt: PropArt[] = [];
+  private marineAtlas!: ReturnType<typeof buildSpriteAtlas<MarineSpriteState>>;
+  private burrowerAtlas!: ReturnType<typeof buildSpriteAtlas<BeetleSpriteState>>;
+  private beetleAtlas!: ReturnType<typeof buildSpriteAtlas<BeetleSpriteState>>;
+  private acidAtlas!: ReturnType<typeof buildSpriteAtlas<AcidSpriteState>>;
   private readonly cameraOffset: typeof COLONY_CAMERA;
   readonly groundProjection: number;
   private gun = new THREE.Group(); private boots: THREE.Mesh[] = []; private suit!: THREE.MeshStandardMaterial;
   private body!: THREE.InstancedMesh; private heads!: THREE.InstancedMesh; private legs!: THREE.InstancedMesh; private plates!: THREE.InstancedMesh;
   private bossParts!: THREE.InstancedMesh;
-  private spitterWings?: THREE.InstancedMesh; private shellSeams?: THREE.InstancedMesh;
+  private spitterWings?: THREE.InstancedMesh;
+  private sortedWingMaterial?: THREE.MeshBasicMaterial;
+  private shellSeams?: THREE.InstancedMesh;
   private thoraxes!: THREE.InstancedMesh; private feelers!: THREE.InstancedMesh; private eyes!: THREE.InstancedMesh; private elytra!: THREE.InstancedMesh; private cores!: THREE.InstancedMesh; private fangs!: THREE.InstancedMesh; private spines!: THREE.InstancedMesh; private sacs!: THREE.InstancedMesh; private reticles!: THREE.InstancedMesh; private fragments!: THREE.InstancedMesh;
-  private items!: THREE.InstancedMesh; private crosses!: THREE.InstancedMesh; private supplyRings?: THREE.InstancedMesh; private dropMedkits!: THREE.InstancedMesh; private dropArmor!: THREE.InstancedMesh; private dropAmmo!: THREE.InstancedMesh; private dropGrenades!: THREE.InstancedMesh; private bullets!: THREE.InstancedMesh; private warnings!: THREE.InstancedMesh; private impactSparks!: THREE.InstancedMesh;
-  private stains!: THREE.InstancedMesh; private enemyShadows!: THREE.InstancedMesh; private blasts!: THREE.InstancedMesh; private trails!: THREE.LineSegments; private flame!: THREE.Group; private shock!: THREE.Mesh;
+  private items!: THREE.InstancedMesh; private crosses!: THREE.InstancedMesh; private supplyRings?: THREE.InstancedMesh; private dropMedkits!: THREE.InstancedMesh; private dropArmor!: THREE.InstancedMesh; private dropAmmo!: THREE.InstancedMesh; private dropGrenades!: THREE.InstancedMesh; private bullets!: THREE.InstancedMesh; private acidDrops?: THREE.InstancedMesh; private insectPaths!: THREE.InstancedMesh; private insectMarkers!: THREE.InstancedMesh; private warnings!: THREE.InstancedMesh; private impactSparks!: THREE.InstancedMesh;
+  private marineRings?: THREE.InstancedMesh;
+  private burrowWarning?: { ring: THREE.InstancedMesh; field: THREE.InstancedMesh; icon: THREE.InstancedMesh };
+  private stains!: THREE.InstancedMesh; private enemyShadows!: THREE.InstancedMesh; private blasts!: THREE.InstancedMesh; private trails!: THREE.LineSegments; private flamePuffs!: THREE.InstancedMesh; private shock!: THREE.Mesh;
   private torch = new THREE.PointLight(0xbde9cf, 12, 14, 1.8); private flash = new THREE.PointLight(0xff9c35, 0, 9, 2);
   private lastTime = 0; private steam!: THREE.Points; private contact!: THREE.InstancedMesh;
   private contamination!: THREE.InstancedMesh; private roots!: THREE.InstancedMesh; private eggs!: THREE.InstancedMesh;
-  private frames = Array.from({ length: 2 }, () => ({ width: 44, height: 44, follow: new THREE.Vector2(), lastPlayer: new THREE.Vector2(0, 3) }));
+  private frames = Array.from({ length: 2 }, () => ({ width: 44, height: 44, follow: new THREE.Vector2(), gait: new ArcadeGait() }));
   private marineViews: MarineView[] = [];
   private corpses: { x: number; z: number; born: number; id: number }[] = []; private lastEvent = 0;
   private remains = true; private followTarget = new THREE.Vector2();
-  private up = new THREE.Vector3(0, 1, 0); private flameAxis = new THREE.Vector3(); private legAxis = new THREE.Vector3();
+  private up = new THREE.Vector3(0, 1, 0); private legAxis = new THREE.Vector3();
   constructor(private reduced: boolean, private arena: ArenaDefinition = LEGACY_ARENA, invalidate?: () => void) {
     this.cameraOffset = arena.id === 'colony' ? COLONY_CAMERA : LEGACY_CAMERA;
     this.groundProjection = this.cameraOffset.rise / Math.hypot(this.cameraOffset.rise, this.cameraOffset.setback);
     this.build();
-    if (arena.id === 'colony') void this.loadMarineArmor(invalidate);
+    if (arena.id === 'colony') {
+      void this.loadMarineArmor(invalidate);
+      void this.loadIndustrialArtRig(invalidate);
+    }
+  }
+  private async loadIndustrialArtRig(invalidate?: () => void) {
+    const loader = new THREE.TextureLoader();
+    const urls = [
+      marineAtlasUrl, beetleAtlasUrl, acidAtlasUrl,
+      coolantArt, cargoTallArt, cargoStrappedArt, reactorCyan, reactorAmber,
+    ];
+    try {
+      const [loaded, illustratedReactor, illustratedCargo] = await Promise.all([
+        Promise.all(urls.map(url => loader.loadAsync(url))),
+        loader.loadAsync(colonyReactorArt).catch(() => null),
+        loader.loadAsync(colonyCargoArt).catch(() => null),
+      ]);
+      const textures = [...loaded, illustratedReactor, illustratedCargo];
+      if (this.disposed) {
+        textures.forEach(texture => { if (texture) this.releaseTexture(texture); });
+        return;
+      }
+      textures.forEach((texture, index) => {
+        if (!texture) return;
+        texture.colorSpace = THREE.SRGBColorSpace;
+        const actorArt = index < 3;
+        texture.minFilter = actorArt ? THREE.NearestFilter : THREE.LinearMipmapLinearFilter;
+        texture.magFilter = actorArt ? THREE.NearestFilter : THREE.LinearFilter;
+        texture.generateMipmaps = !actorArt;
+        texture.needsUpdate = true;
+        this.textures.add(texture);
+      });
+      const paintedMarine = paintColonyMarineAtlas();
+      this.paintedMarine = paintedMarine !== null;
+      const marinePaint = paintedMarine ? new THREE.CanvasTexture(paintedMarine) : loaded[0];
+      this.textures.add(marinePaint);
+      const marineAtlas = buildSpriteAtlas(marinePaint, MARINE_ATLAS_MANIFEST, THREE.LinearFilter);
+      const paintedBeetle = paintColonyInsectAtlas('beetle');
+      const paintedSpitter = paintColonyInsectAtlas('spitter');
+      this.paintedSpitter = paintedSpitter !== null;
+      const beetlePaint = paintedBeetle ? new THREE.CanvasTexture(paintedBeetle) : loaded[1];
+      const spitterPaint = paintedSpitter ? new THREE.CanvasTexture(paintedSpitter) : loaded[2];
+      this.textures.add(beetlePaint);
+      this.textures.add(spitterPaint);
+      const beetleAtlas = buildSpriteAtlas(beetlePaint, BEETLE_ATLAS_MANIFEST, THREE.LinearFilter);
+      const acidAtlas = buildSpriteAtlas(spitterPaint, ACID_ATLAS_MANIFEST, THREE.LinearFilter);
+      const burrowerPaint = copperCarapaceTexture(loaded[1]);
+      const canvasTexture = (canvas: HTMLCanvasElement) => {
+        const texture = new THREE.CanvasTexture(canvas);
+        texture.colorSpace = THREE.SRGBColorSpace;
+        this.textures.add(texture);
+        return texture;
+      };
+      const greenReactor = illustratedReactor ?? loaded[6];
+      const amberArt = illustratedReactor ? amberReactorCanvas(illustratedReactor.image) : null;
+      const amberReactor = amberArt ? canvasTexture(amberArt) : loaded[7];
+      this.textures.add(burrowerPaint);
+      this.burrowerAtlas = buildSpriteAtlas(burrowerPaint, BEETLE_ATLAS_MANIFEST, THREE.LinearFilter);
+      this.marineAtlas = marineAtlas;
+      this.beetleAtlas = beetleAtlas;
+      this.acidAtlas = acidAtlas;
+      for (const atlas of [marineAtlas, beetleAtlas, acidAtlas, this.burrowerAtlas]) {
+        for (const texture of [...atlas.frames, ...atlas.mirroredFrames]) this.textures.add(texture);
+      }
+      const make = (texture: THREE.Texture, order: number, anchor = { x: .5, y: 0 }, aspect?: number): AnimatedArt => {
+        const material = this.mat(new THREE.SpriteMaterial({
+          map: texture, color: 0xffffff, transparent: true, alphaTest: .035,
+          depthTest: true, depthWrite: false, toneMapped: false,
+        }));
+        const sprite = new THREE.Sprite(material);
+        sprite.visible = false;
+        // The authored anchor is the exact point where feet or legs touch the
+        // deck. Transparent padding may extend below it without sinking art.
+        sprite.center.set(anchor.x, anchor.y);
+        sprite.renderOrder = order;
+        this.scene.add(sprite);
+        return { sprite, material, frame: -1, x: 0, z: 0, gait: new ArcadeGait(), aspect } satisfies AnimatedArt;
+      };
+      const crop = (frame: THREE.Texture, bottom: number, top: number) => {
+        const layer = frame.clone();
+        layer.offset.y += bottom * layer.repeat.y;
+        layer.repeat.y *= top - bottom;
+        layer.needsUpdate = true;
+        this.textures.add(layer);
+        return layer;
+      };
+      const sides = [marineAtlas.frames, marineAtlas.mirroredFrames];
+      this.marineLayers = {
+        lower: sides.map(frames => frames.map(frame => crop(frame, 0, MARINE_WAIST + .025))),
+        upper: sides.map(frames => frames.map(frame => crop(frame, MARINE_WAIST, 1))),
+      };
+      const flashGeometry = this.geo(muzzleFlashGeometry());
+      this.marineArt = this.marineViews.map((view, index) => {
+        const art = make(marineAtlas.frames[0], 9 + index, { x: .5, y: MARINE_FEET }, marineAtlas.aspect);
+        const torso = make(marineAtlas.frames[0], 10 + index).sprite;
+        if (view.muzzle) {
+          this.scene.add(view.muzzle);
+          view.muzzle.geometry = flashGeometry;
+          view.muzzle.material.transparent = true;
+          view.muzzle.material.depthWrite = false;
+          view.muzzle.material.vertexColors = true;
+          view.muzzle.material.side = THREE.DoubleSide;
+          view.muzzle.material.blending = THREE.AdditiveBlending;
+          view.muzzle.material.needsUpdate = true;
+        }
+        art.marineAnimator = new ArcadeSpriteAnimator<MarineSpriteState>(MARINE_ATLAS_MANIFEST, 'idle');
+        return { ...art, torso };
+      });
+      this.freeEnemyArt = Array.from({ length: CONFIG.maxEnemies }, (_, index) => {
+        const art = make(beetleAtlas.frames[index % beetleAtlas.frames.length], 7,
+          BEETLE_ATLAS_MANIFEST.anchor, beetleAtlas.aspect);
+        art.beetleAnimator = new ArcadeSpriteAnimator<BeetleSpriteState>(BEETLE_ATLAS_MANIFEST, 'crawl');
+        art.acidAnimator = new ArcadeSpriteAnimator<AcidSpriteState>(ACID_ATLAS_MANIFEST, 'crawl');
+        return art;
+      });
+      const cargoBays = [false, true].map(stacked => {
+        if (illustratedCargo) {
+          if (stacked) return illustratedCargo;
+          const mirrored = illustratedCargo.clone();
+          mirrored.repeat.x = -1;
+          mirrored.offset.x = 1;
+          mirrored.needsUpdate = true;
+          this.textures.add(mirrored);
+          return mirrored;
+        }
+        const canvas = document.createElement('canvas');
+        paintColonyCargo(canvas, stacked);
+        return canvasTexture(canvas);
+      });
+      const propTextures = { reactor: greenReactor, coolant: loaded[3], freight: loaded[4] };
+      this.propArt = this.arena.obstacles.map((obstacle, index) => {
+        const kind = obstacle.kind ?? 'freight';
+        const strapped = kind === 'freight' && index % 2 === 1;
+        const placement = colonyCoverProfile(kind, index);
+        const texture = kind === 'freight' && !strapped ? cargoBays[index === 4 ? 1 : 0]
+          : strapped ? loaded[5] : propTextures[kind];
+        const hasIllustratedArt = kind === 'reactor' ? !!illustratedReactor
+          : kind === 'freight' && !strapped && !!illustratedCargo;
+        const art = make(texture, 4, { x: .5, y: hasIllustratedArt ? .022 : placement.sole },
+          kind === 'reactor' ? (texture.image.width / texture.image.height) * (hasIllustratedArt ? 1.1 : 1.16) : undefined) as PropArt;
+        art.kind = kind;
+        const footZ = colonyPropFootZ(obstacle);
+        art.primary = texture;
+        art.alternate = kind === 'reactor' ? amberReactor : undefined;
+        art.x = obstacle.x; art.z = obstacle.z;
+        art.sprite.position.set(art.x, placement.lift + .024, footZ);
+        art.sprite.renderOrder = this.spriteDepth(footZ);
+        const height = hasIllustratedArt
+          ? placement.height * (kind === 'reactor' ? 1.17 : index === 4 ? 1.16 : 1)
+          : placement.height;
+        this.sizeArt(art, texture, height);
+        return art;
+      });
+      // The procedural meshes remain a reliable loading fallback, then hand
+      // rendering over to the authored animated art once every texture exists.
+      this.scene.traverse(node => { if (node.name === 'colony-cover' || node.name.startsWith('colony-')) node.visible = false; });
+      if (this.reactorCore) this.reactorCore.visible = false;
+      this.industrialArtReady = true;
+      invalidate?.();
+    } catch (error) {
+      console.warn('[Neon Arena] No se pudo cargar el rig industrial animado.', error);
+    }
+  }
+  private sizeArt(art: AnimatedArt, texture: THREE.Texture, height: number) {
+    const image = texture.image as { width?: number; height?: number };
+    const aspect = art.aspect ?? (image.width ?? 1) / Math.max(1, image.height ?? 1);
+    art.sprite.scale.set(height * aspect, height, 1);
+  }
+  private spriteDepth(z: number, bias = 0) {
+    return 1000 + Math.round((z + this.arena.halfExtent + 2) * 32) + bias;
+  }
+  private setArtFrame(art: AnimatedArt, frames: readonly THREE.Texture[], frame: number, height: number) {
+    const texture = frames[frame];
+    if (art.material.map !== texture) art.material.map = texture;
+    art.frame = frame;
+    this.sizeArt(art, texture, height);
   }
   private async loadMarineArmor(invalidate?: () => void) {
     try {
@@ -227,6 +596,52 @@ export class SurvivalWorld {
     for (const texture of [map, normalMap, roughnessMap]) { texture.wrapS = texture.wrapT = THREE.RepeatWrapping; texture.repeat.set(7, 7); texture.minFilter = THREE.LinearMipmapLinearFilter; texture.magFilter = THREE.LinearFilter; texture.generateMipmaps = true; texture.needsUpdate = true; this.textures.add(texture); }
     return { map, normalMap, roughnessMap };
   }
+  private softShadowTexture() {
+    const size = 128, canvas = document.createElement('canvas');
+    canvas.width = canvas.height = size;
+    const ctx = canvas.getContext('2d')!;
+    const gradient = ctx.createRadialGradient(size / 2, size / 2, 2, size / 2, size / 2, size / 2);
+    gradient.addColorStop(0, 'rgba(255,255,255,.94)');
+    gradient.addColorStop(.42, 'rgba(255,255,255,.72)');
+    gradient.addColorStop(.74, 'rgba(255,255,255,.22)');
+    gradient.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = gradient;
+    ctx.fillRect(0, 0, size, size);
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.minFilter = THREE.LinearMipmapLinearFilter;
+    texture.magFilter = THREE.LinearFilter;
+    texture.generateMipmaps = true;
+    texture.needsUpdate = true;
+    this.textures.add(texture);
+    return texture;
+  }
+  private organicSplatTexture() {
+    const size = 128, canvas = document.createElement('canvas');
+    canvas.width = canvas.height = size;
+    const ctx = canvas.getContext('2d')!;
+    ctx.fillStyle = '#ffffff';
+    const lobes = [
+      [64, 65, 30, 22], [39, 62, 18, 13], [84, 50, 20, 15], [83, 76, 17, 12],
+      [52, 43, 14, 10], [28, 85, 8, 6], [103, 88, 6, 5], [99, 35, 4, 4],
+    ] as const;
+    for (const [x, y, rx, ry] of lobes) {
+      ctx.beginPath();
+      ctx.ellipse(x, y, rx, ry, (x + y) * .013, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalCompositeOperation = 'destination-out';
+    ctx.globalAlpha = .24;
+    for (const [x, y, radius] of [[57, 59, 7], [72, 72, 5], [44, 69, 3]] as const) {
+      ctx.beginPath(); ctx.arc(x, y, radius, 0, Math.PI * 2); ctx.fill();
+    }
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.minFilter = THREE.LinearMipmapLinearFilter;
+    texture.magFilter = THREE.LinearFilter;
+    texture.generateMipmaps = true;
+    texture.needsUpdate = true;
+    this.textures.add(texture);
+    return texture;
+  }
   private colonyFloor() {
     const canvas = document.createElement('canvas');
     canvas.width = canvas.height = 2048;
@@ -244,16 +659,13 @@ export class SurvivalWorld {
     };
     for (let y = 0; y < detailSize; y++) for (let x = 0; x < detailSize; x++) {
       const offset = (y * detailSize + x) * 4;
-      const cellX = x % 64, cellY = y % 64;
-      const seamX = cellX < 2 || cellX > 61;
-      const seamY = cellY < 2 || cellY > 61;
-      const scratch = ((x * 13 + y * 29) % 173) < 2;
-      normals[offset] = seamX ? (cellX < 2 ? 92 : 162) : 127;
-      normals[offset + 1] = seamY ? (cellY < 2 ? 92 : 162) : 127;
-      normals[offset + 2] = scratch ? 238 : 252;
-      normals[offset + 3] = 255;
       const grit = Math.floor(random() * 34);
-      const value = seamX || seamY ? 224 : scratch ? 116 : 158 + grit;
+      const brushed = Math.sin(y * .9) * 5;
+      normals[offset] = 128 + (grit - 17) * .5;
+      normals[offset + 1] = 128 + brushed;
+      normals[offset + 2] = 255;
+      normals[offset + 3] = 255;
+      const value = 165 + grit + brushed;
       roughness[offset] = roughness[offset + 1] = roughness[offset + 2] = value;
       roughness[offset + 3] = 255;
     }
@@ -269,9 +681,9 @@ export class SurvivalWorld {
     }
     this.textures.add(map).add(normalMap).add(roughnessMap);
     return this.mat(new THREE.MeshStandardMaterial({
-      map, normalMap, roughnessMap, normalScale: new THREE.Vector2(.22, .22),
-      color: 0xffffff, roughness: .82, metalness: .12,
-      emissive: 0x170f20, emissiveIntensity: .13,
+      map, normalMap, roughnessMap, normalScale: new THREE.Vector2(.14, .14),
+      color: 0xe9e5f1, roughness: .87, metalness: .09,
+      emissiveMap: map, emissive: 0xe9ddef, emissiveIntensity: .58,
     }));
   }
   private buildColonyCover(box: THREE.BoxGeometry, coil: THREE.TorusGeometry, dark: THREE.Material) {
@@ -419,8 +831,8 @@ export class SurvivalWorld {
     const arcade = this.arena.id === 'colony';
     this.scene.background = new THREE.Color(arcade ? 0x1d1828 : 0x03090f);
     this.scene.fog = new THREE.FogExp2(arcade ? 0x272033 : 0x06111a, arcade ? .004 : .008);
-    this.scene.add(new THREE.HemisphereLight(arcade ? 0xffe7d9 : 0xa9c9d7, arcade ? 0x46394f : 0x202a24, arcade ? .92 : 1.6));
-    const key = new THREE.DirectionalLight(arcade ? 0xffebda : 0xc2e4f5, arcade ? 2.45 : 2.6); key.position.set(-12, 30, 9); this.scene.add(key, this.torch, this.flash);
+    this.scene.add(new THREE.HemisphereLight(arcade ? 0xffe7d9 : 0xa9c9d7, arcade ? 0x46394f : 0x202a24, arcade ? 1.04 : 1.6));
+    const key = new THREE.DirectionalLight(arcade ? 0xffebda : 0xc2e4f5, arcade ? 1.95 : 2.6); key.position.set(-12, 30, 9); this.scene.add(key, this.torch, this.flash);
     const box = this.geo(new THREE.BoxGeometry(1, 1, 1)), sphere = this.geo(new THREE.SphereGeometry(1, 10, 7));
     const shell = this.standard(0xffffff), olive = this.standard(arcade ? 0x62515a : 0x5d6733), metal = this.standard(arcade ? 0x575064 : 0x3b4c49), dark = this.standard(arcade ? 0x2a2238 : 0x17221b);
     const cyan = this.standard(0x88e7ff, 0x00bfff, .8), amber = this.standard(0xffc86c, 0xff6313, 1);
@@ -429,6 +841,7 @@ export class SurvivalWorld {
     }));
     this.floorMaterial = floor;
     const ground = this.mesh(this.geo(new THREE.PlaneGeometry(this.arena.floorSize, this.arena.floorSize)), floor, this.scene); ground.rotation.x = -Math.PI / 2;
+    if (arcade) this.colonyLighting = new ColonyLighting(this.scene, this.arena.obstacles.length, this.reduced);
     const rubbleCount = arcade ? 36 : 420;
     const rubble = this.pool(this.geo(new THREE.IcosahedronGeometry(1, 0)), olive, rubbleCount);
     for (let i = 0; i < rubbleCount; i++) {
@@ -483,7 +896,10 @@ export class SurvivalWorld {
     }
     // Organic sectors stay low and peripheral so they add material variety
     // without hiding advancing enemies or changing the logical arena.
-    const contamination = this.pool(this.geo(new THREE.CircleGeometry(1, 18)), this.mat(new THREE.MeshBasicMaterial({ color: 0x18351f, transparent: true, opacity: .42, depthWrite: false })), 18);
+    const organicSplat = this.organicSplatTexture();
+    const contamination = this.pool(this.geo(new THREE.CircleGeometry(1, 18)), this.mat(new THREE.MeshBasicMaterial({
+      map: organicSplat, color: 0x18351f, transparent: true, opacity: .42, alphaTest: .025, depthWrite: false,
+    })), 18);
     const roots = this.pool(box, this.standard(0x263a25, 0x153f25, .16), 48);
     const eggs = this.pool(this.geo(new THREE.SphereGeometry(1, 8, 5)), this.standard(0x526d3b, 0x2a521f, .28), 24);
     for (let i = 0; i < 18; i++) {
@@ -502,7 +918,12 @@ export class SurvivalWorld {
     }
     this.finish(contamination, 18); this.finish(roots, 48); this.finish(eggs, 24, true);
     this.contamination = contamination; this.roots = roots; this.eggs = eggs;
-    this.contact = this.pool(this.geo(new THREE.CircleGeometry(1, 24)), this.mat(new THREE.MeshBasicMaterial({ color: 0x020709, transparent: true, opacity: .4, depthWrite: false })), this.arena.obstacles.length + 2);
+    const softShadow = this.softShadowTexture();
+    // Bake the floor orientation into the geometry so instance yaw stays on XZ.
+    const shadowDisc = this.geo(new THREE.CircleGeometry(1, 24).rotateX(-Math.PI / 2));
+    this.contact = this.pool(shadowDisc, this.mat(new THREE.MeshBasicMaterial({
+      map: softShadow, color: 0x010205, transparent: true, opacity: arcade ? .73 : .56, alphaTest: .008, depthWrite: false,
+    })), this.arena.obstacles.length + 6 + (arcade ? CONFIG.maxPickups : 0));
     const steamGeometry = this.geo(new THREE.BufferGeometry()); steamGeometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(32 * 3), 3));
     this.steam = new THREE.Points(steamGeometry, this.mat(new THREE.PointsMaterial({ color: 0x92c1c7, size: .55, transparent: true, opacity: .12, depthWrite: false, sizeAttenuation: true }))); this.steam.frustumCulled = false; this.scene.add(this.steam);
     const coil = this.geo(new THREE.TorusGeometry(1, .045, 5, 28));
@@ -559,6 +980,9 @@ export class SurvivalWorld {
       insectShell = this.mat(new THREE.MeshToonMaterial({ gradientMap: ramp, toneMapped: false }));
       this.spitterWings = this.pool(this.geo(spitterWingGeometry()),
         this.mat(new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide })), CONFIG.maxEnemies * 2);
+      this.sortedWingMaterial = this.mat(new THREE.MeshBasicMaterial({
+        vertexColors: true, side: THREE.DoubleSide, transparent: true, depthWrite: false,
+      }));
       this.shellSeams = this.pool(this.geo(new THREE.SphereGeometry(1, 6, 3)),
         this.mat(new THREE.MeshBasicMaterial({ color: 0x3d1c2f })), CONFIG.maxEnemies * 4);
     }
@@ -583,37 +1007,65 @@ export class SurvivalWorld {
     }
     this.items = this.pool(box, this.standard(0xffffff, 0x334422, .3), CONFIG.maxPickups);
     this.dropMedkits = this.pool(box, this.standard(arcade ? 0xffdfc3 : 0xf06d69, arcade ? 0 : 0x8d1717, .45), CONFIG.maxPickups);
-    this.dropArmor = this.pool(box, this.standard(0x63dfff, 0x116b86, .55), CONFIG.maxPickups);
+    this.dropArmor = this.pool(arcade ? this.geo(new THREE.CylinderGeometry(.5, .5, 1, 8)) : box, this.standard(0x63dfff, 0x116b86, .55), CONFIG.maxPickups);
     this.dropAmmo = this.pool(box, this.standard(0xe5c95b, 0x765316, .45), CONFIG.maxPickups);
     this.dropGrenades = this.pool(this.geo(new THREE.SphereGeometry(1, 10, 7)), this.standard(0xff9138, 0x8b250b, .65), CONFIG.maxPickups);
-    this.crosses = this.pool(box, this.standard(0xc6ff87, 0x559922, 1), CONFIG.maxPickups * 2);
+    this.crosses = this.pool(box, arcade
+      ? this.mat(new THREE.MeshBasicMaterial({ toneMapped: false }))
+      : this.standard(0xc6ff87, 0x559922, 1), CONFIG.maxPickups * (arcade ? 4 : 2));
+    if (arcade) {
+      const texture = new THREE.CanvasTexture(paintAcidProjectile());
+      texture.colorSpace = THREE.SRGBColorSpace;
+      this.textures.add(texture);
+      const drop = this.geo(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2).rotateY(Math.PI).translate(0, 0, -.3125));
+      this.acidDrops = this.pool(drop, this.mat(new THREE.MeshBasicMaterial({
+        map: texture, transparent: true, depthWrite: false, alphaTest: .025, toneMapped: false,
+      })), CONFIG.maxProjectiles);
+    }
     this.bullets = this.pool(sphere, this.mat(new THREE.MeshBasicMaterial({ color: 0xffffff })), CONFIG.maxProjectiles);
     this.warnings = this.pool(this.geo(directionalWarningGeometry()), this.mat(new THREE.MeshBasicMaterial({ color: 0xff334f, transparent: true, opacity: .86, depthWrite: false, toneMapped: false })), CONFIG.maxEnemies);
+    const tell = this.mat(new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true,
+      opacity: .68, depthWrite: false, toneMapped: false }));
+    this.insectPaths = this.pool(box, tell, CONFIG.maxEnemies * 7);
+    this.insectMarkers = this.pool(this.geo(new THREE.RingGeometry(.88, 1, 32)), tell, CONFIG.maxEnemies * 2);
     this.impactSparks = this.pool(this.geo(new THREE.TetrahedronGeometry(1)), this.mat(new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false })), (CONFIG.maxEnemies + CONFIG.maxEvents) * 4);
-    this.stains = this.pool(this.geo(new THREE.CircleGeometry(1, 9)), this.mat(new THREE.MeshBasicMaterial({ color: 0x542c1e, transparent: true, opacity: .48, depthWrite: false })), 80);
-    this.enemyShadows = this.pool(this.geo(new THREE.CircleGeometry(1, 16)), this.mat(new THREE.MeshBasicMaterial({ color: 0x020608, transparent: true, opacity: .38, depthWrite: false })), CONFIG.maxEnemies);
+    if (arcade) {
+      const flatPaint = { transparent: true, depthWrite: false, toneMapped: false };
+      this.marineRings = this.pool(this.geo(floorRing(.88, 1, 10)),
+        this.mat(new THREE.MeshBasicMaterial({ ...flatPaint, opacity: .83 })), 2);
+      this.burrowWarning = {
+        ring: this.pool(this.geo(burrowRingGeometry()),
+          this.mat(new THREE.MeshBasicMaterial({ ...flatPaint, color: 0xff5247, opacity: .88 })), CONFIG.maxEnemies),
+        field: this.pool(this.geo(new THREE.CircleGeometry(1, 32).rotateX(-Math.PI / 2)),
+          this.mat(new THREE.MeshBasicMaterial({ ...flatPaint, color: 0xe62a44, opacity: .23 })), CONFIG.maxEnemies),
+        icon: this.pool(this.geo(warningIconGeometry()),
+          this.mat(new THREE.MeshBasicMaterial({ ...flatPaint, vertexColors: true, side: THREE.DoubleSide })), CONFIG.maxEnemies),
+      };
+    }
+    this.stains = this.pool(this.geo(new THREE.CircleGeometry(1, 18)), this.mat(new THREE.MeshBasicMaterial({
+      map: organicSplat, color: 0x5e1728, transparent: true, opacity: .58, alphaTest: .025, depthWrite: false,
+    })), 80);
+    this.enemyShadows = this.pool(shadowDisc, this.mat(new THREE.MeshBasicMaterial({
+      map: softShadow, color: 0x010205, transparent: true, opacity: arcade ? .69 : .5, alphaTest: .008, depthWrite: false,
+    })), CONFIG.maxEnemies);
     this.blasts = this.pool(sphere, this.mat(new THREE.MeshBasicMaterial({ color: 0xff9922, transparent: true, opacity: .4, depthWrite: false, blending: THREE.AdditiveBlending })), CONFIG.maxEvents);
     this.shock = this.mesh(this.geo(segmentedShockGeometry()), cyan, this.scene); this.shock.rotation.x = Math.PI / 2;
-    // Layered flame: orange pressure envelope, hot yellow body and white core.
-    // Separate meshes make the fire read as volume instead of a flat triangle.
-    this.flame = new THREE.Group(); this.flame.name = 'flamethrower-fire'; this.scene.add(this.flame);
-    [
-      this.mesh(this.geo(new THREE.ConeGeometry(2.8, 6, 14, 3, true)), this.mat(new THREE.MeshBasicMaterial({ color: 0xff3d12, transparent: true, opacity: .22, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending })), this.flame),
-      this.mesh(this.geo(new THREE.ConeGeometry(1.95, 4.9, 12, 3, true)), this.mat(new THREE.MeshBasicMaterial({ color: 0xff9d18, transparent: true, opacity: .48, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending })), this.flame),
-      this.mesh(this.geo(new THREE.ConeGeometry(.92, 3.7, 10, 3, true)), this.mat(new THREE.MeshBasicMaterial({ color: 0xfff2a0, transparent: true, opacity: .78, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending })), this.flame),
-    ];
+    this.flamePuffs = this.pool(this.geo(new THREE.PlaneGeometry(1, 1)), this.mat(new THREE.MeshBasicMaterial({
+      map: softShadow, transparent: true, opacity: .69, alphaTest: .02, depthWrite: false, toneMapped: false,
+    })), 28);
+    this.flamePuffs.name = 'flamethrower-fire';
     const lineGeo = this.geo(new THREE.BufferGeometry());
     const lineCapacity = (CONFIG.maxProjectiles + CONFIG.maxEnemies + 2) * 6;
     lineGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(lineCapacity), 3));
     lineGeo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(lineCapacity), 3));
     this.trails = new THREE.LineSegments(lineGeo, this.mat(new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: .78 }))); this.trails.frustumCulled = false; this.scene.add(this.trails);
-    this.marineViews.push({ body: this.marine, gun: this.gun, boots: this.boots, suit: this.suit, torch: this.torch, flash: this.flash, flame: this.flame, shock: this.shock });
+    this.marineViews.push({ body: this.marine, gun: this.gun, boots: this.boots, suit: this.suit, torch: this.torch, flash: this.flash, shock: this.shock });
     const second = this.marine.clone(true), secondSuit = this.mat(this.suit.clone()); secondSuit.color.setHex(0xd49e61);
     second.traverse(node => { if (node instanceof THREE.Mesh) { if (node.material === this.suit) node.material = secondSuit; else if (node.material === cyan) node.material = amber; } });
-    const torch = this.torch.clone(), flash = this.flash.clone(), flame = this.flame.clone(), shock = this.shock.clone();
+    const torch = this.torch.clone(), flash = this.flash.clone(), shock = this.shock.clone();
     torch.color.setHex(0xffd59b); shock.material = this.standard(0xffda98, 0xff9019, .8);
-    this.scene.add(second, torch, flash, flame, shock);
-    this.marineViews.push({ body: second, gun: second.getObjectByName('weapon') as THREE.Group, boots: [second.getObjectByName('boot-0') as THREE.Mesh, second.getObjectByName('boot-1') as THREE.Mesh], suit: secondSuit, torch, flash, flame, shock });
+    this.scene.add(second, torch, flash, shock);
+    this.marineViews.push({ body: second, gun: second.getObjectByName('weapon') as THREE.Group, boots: [second.getObjectByName('boot-0') as THREE.Mesh, second.getObjectByName('boot-1') as THREE.Mesh], suit: secondSuit, torch, flash, shock });
     if (arcade) {
       const burst = this.geo(new THREE.OctahedronGeometry(1));
       for (const view of this.marineViews) {
@@ -636,7 +1088,7 @@ export class SurvivalWorld {
         // almost the entire 50x50 arena at once.
         const desiredWidth = count === 2
           ? Math.max(19, aspect * 23)
-          : Math.max(22, aspect * 18.5);
+          : Math.max(22, aspect * 20.5);
         const maxHeight = this.arena.floorSize * this.groundProjection;
         frame.width = Math.min(desiredWidth, maxWidth, maxHeight * aspect);
       } else {
@@ -676,7 +1128,7 @@ export class SurvivalWorld {
       this.sectorLamps.instanceColor!.needsUpdate = true;
     }
     const arcadePalette = [
-      { floor: 0xffffff, bg: 0x180e24, fog: 0x271731, torch: 0xffdfbb },
+      { floor: 0xe9e5f1, bg: 0x180e24, fog: 0x271731, torch: 0xffdfbb },
       { floor: 0xffedf2, bg: 0x210d24, fog: 0x33142f, torch: 0xffc38f },
       { floor: 0xf5ddf6, bg: 0x240b2d, fog: 0x361339, torch: 0xf8c4f1 },
       { floor: 0xe2f0ff, bg: 0x16162d, fog: 0x202543, torch: 0x9ee5ff },
@@ -689,7 +1141,7 @@ export class SurvivalWorld {
     ];
     const palette = (this.arena.id === 'colony' ? arcadePalette : legacyPalette)[next % 4];
     this.floorMaterial.color.setHex(palette.floor);
-    if (this.floorMaterial instanceof THREE.MeshStandardMaterial) {
+    if (this.arena.id !== 'colony' && this.floorMaterial instanceof THREE.MeshStandardMaterial) {
       this.floorMaterial.emissive.setHex(legacyPalette[next % 4].glow);
       this.floorMaterial.emissiveIntensity = next === 0 ? .08 : .12 + (next % 3) * .025;
     }
@@ -710,12 +1162,18 @@ export class SurvivalWorld {
   }
   draw(s: GameSimulation) {
     this.setMapPhase(s.mapPhase);
+    this.colonyLighting?.draw(s);
     const arcade = this.arena.id === 'colony';
     const t = s.elapsed, dt = Math.max(0, Math.min(.1, t - this.lastTime)); this.lastTime = t;
     if (this.reactorCore) {
       const pulse = this.reduced ? 0 : (1 + Math.sin(t * 3.2)) * (s.mapPhase < 2 ? .075 : .17);
       const base = COLONY_REACTOR_COLORS[s.mapPhase % COLONY_REACTOR_COLORS.length];
       this.reactorCore.material.color.set(base).lerp(this.color.setHex(0xffb4c6), pulse);
+    }
+    if (this.industrialArtReady) for (const prop of this.propArt) {
+      prop.material.map = prop.alternate && s.mapPhase % 2 === 1 ? prop.alternate : prop.primary;
+      if (prop.kind === 'reactor' && !this.reduced) prop.material.color.setScalar(.955 + Math.sin(t * 3.1) * .045);
+      prop.sprite.visible = true;
     }
     const living = s.players.filter(p => p.health > 0);
     const critical = living.length > 0 && living.some(p => p.health < 32);
@@ -725,14 +1183,15 @@ export class SurvivalWorld {
       fog.density = (arcade ? .004 : .008) + tension + (!this.reduced ? Math.sin(t * .7) * .00035 : 0);
     }
     this.marineViews.forEach((view, i) => {
-      const p = s.players[i]; view.body.visible = !!p; view.torch.visible = !!p; view.flash.visible = !!p;
-      if (!p) { view.flame.visible = view.shock.visible = false; if (view.muzzle) view.muzzle.visible = false; return; }
+      const p = s.players[i]; view.body.visible = !!p && !this.industrialArtReady; view.torch.visible = !!p; view.flash.visible = !!p;
+      const art = this.marineArt[i];
+      if (!p) { if (art) art.sprite.visible = art.torso.visible = false; view.shock.visible = false; if (view.muzzle) view.muzzle.visible = false; return; }
       const follow = p.health > 0 ? p : s.nearestPlayer(p.x, p.z), frame = this.frames[i], camera = this.cameras[i];
       const maxX = Math.max(0, this.arena.wall - frame.width / 2), maxZ = this.cameraTravelZ(frame.height);
       const compositionX = arcade && s.players.length === 1 ? follow.x * .88 : follow.x;
       // Lead the solo frame toward the reactor/coolant horizon. The marine still
       // remains inside the safe projection at both arena edges.
-      const compositionZ = arcade && s.players.length === 1 ? follow.z * .72 - .9 : follow.z;
+      const compositionZ = arcade && s.players.length === 1 ? follow.z * .84 - 2.3 : follow.z;
       const targetX = Math.max(-maxX, Math.min(maxX, compositionX)), targetZ = Math.max(-maxZ, Math.min(maxZ, compositionZ));
       frame.follow.lerp(this.followTarget.set(targetX, targetZ), this.reduced ? 1 : 1 - Math.exp(-dt * 9));
       const shake = !this.reduced && p.invulnerable > .45 ? Math.sin(t * 91) * .06 : 0;
@@ -747,10 +1206,91 @@ export class SurvivalWorld {
         view.armor.rotation.y = view.gun.rotation.y;
         if (view.visor) view.visor.visible = p.health > 0;
       }
-      const moving = s.phase === 'PLAYING' && p.health > 0 && Math.hypot(p.x - frame.lastPlayer.x, p.z - frame.lastPlayer.y) > .001; frame.lastPlayer.set(p.x, p.z);
-      const stride = this.reduced || !moving ? 0 : Math.sin(t * 14);
-      const stepLift = this.reduced || !moving ? 0 : Math.abs(Math.sin(t * 14)) * .035;
+      const gait = frame.gait;
+      gait.sample(p.x, p.z, t);
+      const moving = p.health > 0 && gait.moving;
+      const walk = MARINE_ATLAS_MANIFEST.animations.walk;
+      const cycleLength = CONFIG.playerSpeed * walk.frames.length / walk.fps;
+      const stride = this.reduced || !moving ? 0 : Math.sin(gait.phase(cycleLength) * Math.PI * 2);
+      const stepLift = Math.abs(stride) * .035;
       view.body.position.set(p.x, p.health > 0 ? stepLift : -.1, p.z);
+      if (art && this.industrialArtReady) {
+        const firing = p.health > 0 && p.input.firing;
+        if (firing) {
+          const shot = s.events.find(e => e.playerId === p.id && e.kind === 'shot' && e.age < .06);
+          const horizontal = Math.cos(shot?.angle ?? p.fireAngle);
+          if (Math.abs(horizontal) > .12) gait.flipped = horizontal < 0;
+        }
+        const state: MarineSpriteState = p.health <= 0 ? 'death'
+          : p.invulnerable > .48 ? 'hit'
+            : moving && firing ? 'walk_fire' : moving ? 'walk' : firing ? 'fire' : 'idle';
+        const animator = art.marineAnimator!;
+        const walking = state === 'walk' || state === 'walk_fire';
+        animator.setState(this.reduced && walking ? (firing ? 'fire' : 'idle') : state);
+        const animationFrame = state === 'fire' || (this.reduced && walking)
+          ? MARINE_ATLAS_MANIFEST.animations.idle.frames[0]
+          : walking
+          ? gait.frame(MARINE_ATLAS_MANIFEST.animations[state].frames, cycleLength)
+          : animator.update(dt);
+        const side = gait.flipped ? 1 : 0;
+        const split = state !== 'death' && state !== 'hit' && (firing || !this.reduced);
+        const height = p.health > 0 ? MARINE_ART_HEIGHT : 2.45;
+        const lower = MARINE_WAIST + .025;
+        const feet = state === 'death' && animationFrame === 11 ? .105 : MARINE_FEET;
+        art.sprite.center.y = split ? feet / lower : feet;
+        this.setArtFrame(art, split ? this.marineLayers.lower[side]
+          : gait.flipped ? this.marineAtlas.mirroredFrames : this.marineAtlas.frames,
+        animationFrame, split ? height * lower : height);
+        if (split) art.sprite.scale.x = height;
+        art.sprite.position.set(p.x, .032, p.z);
+        art.sprite.renderOrder = this.spriteDepth(p.z, 2);
+        art.sprite.visible = true;
+        art.material.rotation = 0;
+        art.material.opacity = p.health > 0 ? 1 : .5;
+        art.material.color.setHex(p.invulnerable > 0 ? 0xffb39f : p.shield > 0 ? 0xc8ffff : i ? 0xffd2bd : 0xffffff);
+        art.torso.visible = split;
+        if (split) {
+          const shot = s.events.find(e => e.playerId === p.id && e.kind === 'shot' && e.age < .09);
+          const facing = gait.flipped ? -1 : 1;
+          const angle = shot?.angle ?? (firing ? p.fireAngle : p.heading);
+          const aim = Math.atan2(-Math.sin(angle) * this.groundProjection, Math.abs(Math.cos(angle)));
+          const slopeCorrection = !this.paintedMarine && firing ? .13 : 0;
+          const desiredRoll = facing * THREE.MathUtils.clamp(aim + slopeCorrection, -.78, .78) * (firing ? 1 : .38);
+          const blend = firing ? 1 : 1 - Math.exp(-dt * 19);
+          this.marineAimRoll[i] = THREE.MathUtils.lerp(this.marineAimRoll[i], desiredRoll, blend);
+          const kick = shot ? (1 - shot.age / .09) : 0;
+          const upper = 1 - MARINE_WAIST;
+          art.torso.material.map = this.marineLayers.upper[side][animationFrame];
+          art.torso.material.color.copy(art.material.color);
+          art.torso.position.copy(art.sprite.position);
+          art.torso.scale.set(height, height * upper, 1);
+          const basis = camera.matrixWorld.elements;
+          const waistLift = (MARINE_WAIST - MARINE_FEET + Math.abs(stride) * .009) * height;
+          art.torso.position.x += basis[4] * waistLift;
+          art.torso.position.y += basis[5] * waistLift;
+          art.torso.position.z += basis[6] * waistLift;
+          art.torso.center.set(.5 - stride * .014 + facing * kick * .033, 0);
+          art.torso.material.rotation = this.marineAimRoll[i] + stride * .022 + facing * kick * .045;
+          art.torso.renderOrder = art.sprite.renderOrder + .1;
+        }
+        const [pixelX, pixelY] = this.paintedMarine ? COLONY_MARINE_MUZZLE
+          : MARINE_MUZZLES[animationFrame] ?? MARINE_MUZZLES[8];
+        const sprite = split ? art.torso : art.sprite;
+        const u = gait.flipped ? 1 - pixelX / 128 : pixelX / 128;
+        const v = split ? (1 - pixelY / 128 - MARINE_WAIST) / (1 - MARINE_WAIST) : 1 - pixelY / 128;
+        const localX = (u - sprite.center.x) * sprite.scale.x;
+        const localY = (v - sprite.center.y) * sprite.scale.y;
+        const roll = sprite.material.rotation;
+        // Match the authored rifle's downward slope and mirror it with the sprite.
+        const barrelSlope = this.paintedMarine ? 0 : .13;
+        this.barrelAngles[i] = gait.flipped ? Math.PI + roll + barrelSlope : roll - barrelSlope;
+        const right = localX * Math.cos(roll) - localY * Math.sin(roll);
+        const up = localX * Math.sin(roll) + localY * Math.cos(roll);
+        const basis = camera.matrixWorld.elements;
+        this.barrelPoints[i].set(sprite.position.x + basis[0] * right + basis[4] * up,
+          sprite.position.y + basis[1] * right + basis[5] * up,
+          sprite.position.z + basis[2] * right + basis[6] * up);
+      }
       if (view.legs) {
         view.legs.forEach((leg, j) => {
           leg.rotation.x = stride * (j ? -.43 : .43);
@@ -769,29 +1309,201 @@ export class SurvivalWorld {
       view.torch.distance = critical ? 11.5 : 14;
     });
     let shadows = 0;
-    if (!arcade) for (const o of this.arena.obstacles) this.instance(this.contact, shadows++, o.x + .15, .025, o.z + .1, o.radius * 1.15, o.radius * 1.15, 1, 0, -Math.PI / 2);
-    for (const p of s.players) this.instance(this.contact, shadows++, p.x, .028, p.z, .65, .65, 1, 0, -Math.PI / 2);
+    if (!this.industrialArtReady) for (const o of this.arena.obstacles) {
+      this.instance(this.contact, shadows++, o.x, .023, o.z + .16, o.radius * 1.15, 1, o.radius);
+    }
+    for (const [playerIndex, p] of s.players.entries()) {
+      const art = this.marineArt[playerIndex], cycle = art?.frame ?? 0;
+      const stance = [1, .9, .84, .91, 1, .9, .84, .91][cycle] ?? 1;
+      this.instance(this.contact, shadows++, p.x - .15, .027, p.z + .14, .91 * stance, 1, .53);
+      const strideByFrame = [-.18, -.1, 0, .12, .2, .1, 0, -.12][cycle] ?? 0;
+      const footContact = [1, 2, 3].includes(cycle) ? [.34, 1]
+        : [5, 6, 7].includes(cycle) ? [1, .34] : [1, 1];
+      for (const [foot, side] of [-1, 1].entries()) {
+        const forward = strideByFrame * side, lateral = .17 * side;
+        const cos = Math.cos(p.heading), sin = Math.sin(p.heading);
+        const x = p.x + cos * forward - sin * lateral;
+        const z = p.z + sin * forward + cos * lateral;
+        const contact = footContact[foot] ?? 1;
+        this.instance(this.contact, shadows++, x, .029, z, .37 * contact, 1, .21 * contact, -p.heading);
+      }
+    }
+    if (arcade) for (const item of s.pickups) {
+      this.instance(this.contact, shadows++, item.x, .027, item.z, .49, 1, .39);
+    }
     this.finish(this.contact, shadows);
+    if (this.marineRings) {
+      let rings = 0;
+      for (const marine of s.players) {
+        if (marine.health <= 0 || s.phase !== 'PLAYING') continue;
+        this.instance(this.marineRings, rings, marine.x, .045, marine.z, .91, 1, .91);
+        this.marineRings.setColorAt(rings++, this.color.setHex(marine.id === 0 ? 0xffbf78 : 0x7de6ef));
+      }
+      this.finish(this.marineRings, rings, true);
+    }
     const steamPosition = this.steam.geometry.getAttribute('position') as THREE.BufferAttribute;
     for (let i = 0; i < 32; i++) { const side = i % 4, a = side * Math.PI / 2, along = Math.sin(Math.floor(i / 4) * 3.9) * (this.arena.wall - 1), rise = this.reduced ? (i % 5) * .2 : (t * .35 + i * .17) % 2; steamPosition.setXYZ(i, Math.cos(a) * along - Math.sin(a) * (this.arena.wall - .8) + Math.sin(i + rise) * .25, .4 + rise, -Math.sin(a) * along - Math.cos(a) * (this.arena.wall - .8)); } steamPosition.needsUpdate = true;
     let count = 0, lc = 0, pc = 0, wc = 0, bossCount = 0, fc = 0, fangCount = 0, ec = 0, shellCount = 0, spineCount = 0, sacCount = 0, shadowCount = 0, impactCount = 0;
-    let wingCount = 0, seamCount = 0;
+    let wingCount = 0, seamCount = 0, pathCount = 0, markerCount = 0, burrowCount = 0;
+    if (this.industrialArtReady) {
+      this.visibleEnemyIds.clear();
+      for (const enemy of s.enemies) this.visibleEnemyIds.add(enemy.id);
+      for (const [id, art] of this.enemyArt) {
+        if (this.visibleEnemyIds.has(id)) continue;
+        this.enemyArt.delete(id);
+        art.sprite.visible = false;
+        if (art.wings) art.wings.visible = false;
+        this.freeEnemyArt.push(art);
+      }
+    }
     for (const e of s.enemies) {
       const scale = e.state === 'DYING' ? Math.max(.01, 1 - e.age / .35) : e.state === 'SPAWNING' ? Math.min(1, e.age / .65) : 1;
       const target = s.nearestPlayer(e.x, e.z);
       // Keep enemy silhouettes readable when the mobile HUD is visible.
-      const visualScale = e.boss ? 1.14 : arcade ? (e.kind === 'skitter' ? 1.78 : e.kind === 'spitter' ? 1.62 : 1.48) : 1.28;
+      const visualScale = e.boss ? 1.14 : arcade ? (e.kind === 'skitter' ? 1.6 : e.kind === 'spitter' ? 1.52 : 1.46) : 1.28;
       const r = e.radius * scale * visualScale;
+      // A tiny deterministic screen-space spread keeps dense hordes readable
+      // without altering combat, hitboxes, navigation or deterministic replays.
+      const crowdSpread = arcade && !e.boss ? Math.min(.22, e.radius * .24) : 0;
+      const visualX = e.x + Math.cos(e.id * 2.39996) * crowdSpread;
+      const visualZ = e.z + Math.sin(e.id * 2.39996) * crowdSpread;
+      const burrows = e.kind === 'burrower', carries = e.kind === 'carrier', weaves = e.kind === 'weaver';
+      const pattern = e.pattern;
+      let art = this.enemyArt.get(e.id);
+      if (pattern && e.state === 'ADVANCING' && (e.warning > 0 || weaves)) {
+        const { x, z, endX, endZ } = pattern;
+        const dx = endX - x, dz = endZ - z;
+        const heading = Math.atan2(dx, dz);
+        const color = burrows ? 0xffad62 : e.warning > 0 ? 0xc390ed : 0xf2ccff;
+        const segments = e.warning > 0 ? 7 : 1;
+        for (let j = 0; j < segments; j++) {
+          const fraction = (j + .5) / segments;
+          const zig = burrows ? (j % 2 ? .18 : -.18) : 0;
+          this.instance(this.insectPaths, pathCount, x + dx * fraction + Math.cos(heading) * zig, .055,
+            z + dz * fraction - Math.sin(heading) * zig, burrows ? .13 : WEB_RADIUS * 2, .018,
+            Math.hypot(dx, dz) / segments * (segments === 1 ? 1 : .65), heading + (burrows ? zig : 0));
+          this.insectPaths.setColorAt(pathCount++, this.color.setHex(color));
+        }
+        const danger = burrows ? this.burrowWarning : undefined;
+        if (danger) {
+          this.instance(danger.field, burrowCount, endX, .042, endZ, BURROW_RADIUS, 1, BURROW_RADIUS);
+          this.instance(danger.ring, burrowCount, endX, .068, endZ, BURROW_RADIUS, 1, BURROW_RADIUS);
+          this.instance(danger.icon, burrowCount++, endX, .079, endZ, BURROW_RADIUS, 1, BURROW_RADIUS);
+        }
+        for (const marker of danger ? [] : burrows ? [[endX, endZ, BURROW_RADIUS]] : [[x, z, .42], [endX, endZ, .42]]) {
+          this.instance(this.insectMarkers, markerCount, marker[0], .071, marker[1], marker[2], marker[2], 1, 0, -Math.PI / 2);
+          this.insectMarkers.setColorAt(markerCount++, this.color.setHex(color));
+        }
+        if (burrows) {
+          if (art) art.sprite.visible = false;
+          continue;
+        }
+      }
       const directedAttack = ['stalker', 'maw', 'spitter', 'sovereign'].includes(e.kind);
       const attackWindup = this.arena.id === 'colony' && directedAttack && e.state === 'ADVANCING' && e.warning > 0;
       const spitterWindup = attackWindup && e.kind === 'spitter';
       const a = attackWindup ? Math.atan2(e.aimX, e.aimZ) : Math.atan2(target.x - e.x, target.z - e.z);
       const cos = Math.cos(a), sin = Math.sin(a);
-      const skitter = e.kind === 'skitter', beetle = e.kind === 'carapace' || e.kind === 'maw', mantis = e.kind === 'stalker', acid = e.kind === 'spitter' || e.kind === 'brood';
-      this.instance(this.enemyShadows, shadowCount++, e.x, .025, e.z, r * 1.3, r * (arcade ? .62 : .42), r * 1.3, a, -Math.PI / 2);
+      const skitter = e.kind === 'skitter', beetle = e.kind === 'carapace' || e.kind === 'maw' || carries, mantis = e.kind === 'stalker' || weaves, acid = e.kind === 'spitter' || e.kind === 'brood';
+      if (!art && this.industrialArtReady && !carries && !weaves) {
+        art = this.freeEnemyArt.pop();
+        if (art) {
+          art.gait.reset(e.x, e.z, t);
+          art.gait.face(Math.sin(a));
+          art.beetleAnimator?.setState('idle', true);
+          art.acidAnimator?.setState('idle', true);
+          this.enemyArt.set(e.id, art);
+        }
+      }
+      if (art) {
+        const gait = art.gait;
+        gait.sample(e.x, e.z, t);
+        if (attackWindup) gait.face(e.aimX);
+        const atlas = acid ? this.acidAtlas : burrows ? this.burrowerAtlas : this.beetleAtlas;
+        const cycleLength = (acid ? 2.25 : 1.9) * (e.boss ? 1.5 : 1);
+        let crawlFrame: number;
+        if (acid) {
+          const state: AcidSpriteState = e.state === 'DYING' ? 'death' : e.hitFlash > 0 ? 'hit'
+            : spitterWindup ? 'attack' : gait.moving && e.state === 'ADVANCING' ? 'crawl' : 'idle';
+          const animator = art.acidAnimator!;
+          animator.setState(this.reduced && state === 'crawl' ? 'idle' : state);
+          crawlFrame = state === 'crawl' && !this.reduced
+            ? gait.frame(ACID_ATLAS_MANIFEST.animations.crawl.frames, cycleLength)
+            : animator.update(dt, e.boss ? .8 : 1);
+          art.sprite.center.set(ACID_ATLAS_MANIFEST.anchor.x, (atlas.frames[0].image instanceof HTMLCanvasElement ? 11 : ACID_CONTACT[crawlFrame]) / acidAtlasData.frameHeight);
+          art.aspect = acidAtlasData.frameWidth / acidAtlasData.frameHeight;
+        } else {
+          const emerging = burrows && !art.sprite.visible && art.frame >= 0;
+          if (emerging) {
+            gait.reset(e.x, e.z, t);
+            gait.face(Math.sin(a));
+          }
+          const attacking = attackWindup || (burrows && e.attackClock > 4.52);
+          const state: BeetleSpriteState = e.state === 'DYING' ? 'death' : e.hitFlash > 0 ? 'hit'
+            : attacking ? 'attack' : gait.moving && e.state === 'ADVANCING' ? 'crawl' : 'idle';
+          const animator = art.beetleAnimator!;
+          animator.setState(this.reduced && state === 'crawl' ? 'idle' : state);
+          crawlFrame = state === 'crawl' && !this.reduced
+            ? gait.frame(BEETLE_ATLAS_MANIFEST.animations.crawl.frames, cycleLength)
+            : animator.update(dt, skitter ? 1.25 : e.boss ? .78 : 1);
+          art.sprite.center.set(BEETLE_ATLAS_MANIFEST.anchor.x, (!burrows && atlas.frames[0].image instanceof HTMLCanvasElement ? 10 : BEETLE_CONTACT[crawlFrame]) / beetleAtlasData.frameHeight);
+          art.aspect = this.beetleAtlas.aspect * (burrows ? 1.13 : 1);
+        }
+        const artHeight = r * (acid ? 2.75 : burrows ? 2.33 : 2.48) * (e.boss ? 1.18 : skitter ? 1.16 : 1);
+        this.setArtFrame(art, gait.flipped ? atlas.mirroredFrames : atlas.frames, crawlFrame, artHeight);
+        art.sprite.position.set(visualX, .03, visualZ);
+        art.sprite.renderOrder = this.spriteDepth(visualZ, 1);
+        art.sprite.visible = true;
+        art.material.rotation = 0;
+        art.material.opacity = e.state === 'DYING' ? scale : 1;
+        art.material.color.setHex(e.hitFlash > 0 ? 0xffffff : e.burn > 0 ? 0xffc078 : 0xffffff);
+      }
+      // Billboard art has a side-on footprint. Procedural insects yaw with the model.
+      const footprint = art ? (acid ? 1.68 : 1.62) : 1.34;
+      const shadowProfile = acid ? ACID_SHADOW_PROFILE : BEETLE_SHADOW_PROFILE;
+      const contact = art ? (shadowProfile[art.frame] ?? 1) : 1;
+      this.instance(this.enemyShadows, shadowCount++, art ? visualX : e.x, .026, art ? visualZ : e.z,
+        r * footprint * contact, 1, r * (art ? .62 : 1.02) * contact, art ? 0 : a);
+      if (attackWindup) {
+        const warningWidth = e.kind === 'sovereign' ? 2.4 : e.kind === 'maw' ? 1.35 : .72;
+        const warningLength = e.kind === 'stalker' || e.kind === 'maw' ? 5.4 : 7.2;
+        this.instance(this.warnings, wc++, e.x, .075, e.z, warningWidth, 1, warningLength, a);
+      }
+      if (e.hitFlash > 0) {
+        const pieces = this.reduced ? 2 : 4;
+        const progress = 1 - Math.min(1, e.hitFlash / .12);
+        for (let j = 0; j < pieces; j++) {
+          const sparkAngle = e.id * 1.91 + j * Math.PI * 2 / pieces;
+          const distance = .16 + progress * (.42 + j * .08);
+          this.instance(this.impactSparks, impactCount, e.x + Math.cos(sparkAngle) * distance, .4 + Math.sin(progress * Math.PI) * .5,
+            e.z + Math.sin(sparkAngle) * distance, .055, .055, .18 + progress * .12, sparkAngle);
+          this.impactSparks.setColorAt(impactCount++, this.color.setHex(j % 2 ? 0xffb547 : 0xffffd2));
+        }
+      }
+      if (this.spitterWings && this.sortedWingMaterial && e.kind === 'spitter' && (!art || !this.paintedSpitter)) {
+        // Transparent props sort by their floor contacts. Keep both wings in
+        // the same depth slot as the owning sprite so a prop covers them together.
+        let wings = this.spitterWings;
+        if (art) {
+          art.wings ??= this.pool(wings.geometry, this.sortedWingMaterial, 2);
+          wings = art.wings;
+          wings.visible = true;
+          wings.renderOrder = art.sprite.renderOrder - .25;
+        }
+        const wingX = art ? visualX : e.x, wingZ = art ? visualZ : e.z;
+        const spread = .54 + (spitterWindup ? .16 : 0);
+        const flap = this.reduced ? 0 : Math.sin(t * 23 + e.id) * .11;
+        for (const side of [-1, 1]) {
+          const index = art ? (side + 1) / 2 : wingCount++;
+          this.instance(wings, index, wingX + cos * side * r * .28, r * 1.12,
+            wingZ - sin * side * r * .28, r * .83, r, r * (art ? 1.91 : 1.52), a - side * (spread + flap), flap);
+        }
+        if (art) this.finish(wings, 2);
+      }
+      if (art) continue;
       const bossPhase = e.boss && e.hp <= e.maxHp / 2 ? 2 : 1;
       const flash = !this.reduced && e.hitFlash > 0;
-      const color = flash ? 0xfff3d3 : e.burn > 0 ? 0xe68524 : e.boss && bossPhase === 2 ? 0x9e315e : beetle ? 0x6d1f35 : acid ? (arcade ? 0x4e8c29 : 0x287d4c) : mantis ? 0x8b2456 : e.boss ? 0x64247e : skitter ? (arcade ? 0x9b283e : 0x9b4b28) : 0x754034;
+      const color = flash ? 0xfff3d3 : e.burn > 0 ? 0xe68524 : e.boss && bossPhase === 2 ? 0x9e315e : burrows ? (arcade ? 0x603344 : 0xb76a3f) : carries ? 0x315c82 : weaves ? 0x653a83 : beetle ? 0x6d1f35 : acid ? (arcade ? 0x4e8c29 : 0x287d4c) : mantis ? 0x8b2456 : e.boss ? 0x64247e : skitter ? (arcade ? 0x9b283e : 0x9b4b28) : 0x754034;
       const part = (pool: THREE.InstancedMesh, index: number, lx: number, y: number, lz: number, sx: number, sy: number, sz: number, turn = 0) => {
         this.instance(pool, index, e.x + cos * lx * r + sin * lz * r, y * r, e.z - sin * lx * r + cos * lz * r, sx * r, sy * r, sz * r, a + turn);
       };
@@ -816,13 +1528,13 @@ export class SurvivalWorld {
         part(this.sacs, sacCount, 0, .86 + charge * .29, -.26, .24 * swell + charge * .18, .2 * swell, .3 * swell + charge * .17);
         this.sacs.setColorAt(sacCount++, this.color.setHex(flash ? 0xffffff : e.kind === 'brood' ? 0xd8ff55 : spitterWindup ? 0xffed93 : 0x75e84e));
       }
-      if (beetle || e.boss) for (let j = 0; j < 4; j++) {
+      if (beetle || burrows || e.boss) for (let j = 0; j < 4; j++) {
         const side = j % 2 ? 1 : -1, row = Math.floor(j / 2) - .5;
         part(this.spines, spineCount, side * (.32 + Math.abs(row) * .12), .9 + Math.abs(row) * .18, row * .46 - .35, .13, .42, .13, side * .18);
         this.spines.setColorAt(spineCount++, this.color.setHex(flash ? 0xffffff : e.boss ? 0xa95a76 : 0x4a2930));
       }
       for (const side of [-1, 1]) {
-        const jaw = mantis || beetle || (!arcade && e.kind === 'skitter');
+        const jaw = mantis || beetle || (arcade && burrows) || (!arcade && e.kind === 'skitter');
         if (jaw) this.instance(this.fangs, fangCount++, e.x + cos * side * r * .2 + sin * r * 1.48, r * .42, e.z - sin * side * r * .2 + cos * r * 1.48, r * (mantis ? .11 : .16), r * (mantis ? .42 : .28), r * .11, a + side * .38, mantis ? -.35 : -.15);
       }
       for (const side of [-1, 1]) {
@@ -842,20 +1554,22 @@ export class SurvivalWorld {
           if (!flash && this.shellSeams) {
             part(this.shellSeams, seamCount++, side * .29, .64 + bob, -.34, .432, .424, .05, side * -.08);
           }
+        } else if (arcade && burrows) {
+          part(this.elytra, shellCount, side * .31, .72 + bob, -.46, .48, .41, .91, side * .13);
+          this.elytra.setColorAt(shellCount++, this.color.setHex(flash ? 0xfff3d3 : 0xc46f43));
+          if (this.shellSeams) for (const seam of [-.64, -.29]) {
+            part(this.shellSeams, seamCount++, side * .31, .72 + bob, seam, .47, .41, .055, side * .13);
+          }
         } else if (beetle) {
-          part(this.elytra, shellCount, side * .38, .7, -.37, .46, .62, 1.06);
-          this.elytra.setColorAt(shellCount++, this.color.setHex(flash ? 0xfff3d3 : e.boss ? 0x8d3151 : this.shellSeams ? 0xc63d50 : 0x6d263e));
+          part(this.elytra, shellCount, side * (carries && e.warning > 0 ? .67 : .38), .7, -.37, .46, .62, 1.06, carries && e.warning > 0 ? side * .26 : 0);
+          this.elytra.setColorAt(shellCount++, this.color.setHex(flash ? 0xfff3d3 : carries ? 0x5188a4 : e.boss ? 0x8d3151 : this.shellSeams ? 0xc63d50 : 0x6d263e));
           if (this.shellSeams) for (const seam of [-.68, -.14]) {
             part(this.shellSeams, seamCount++, side * .38, .7, seam, .43, .635, .052);
           }
         } else if (acid) {
           part(this.elytra, shellCount, side * .74, .69, -.55, .37 * swell, .42 * swell, .63);
           this.elytra.setColorAt(shellCount++, this.color.setHex(flash ? 0xfff3d3 : e.kind === 'brood' ? 0xb7e943 : 0x4dcc55));
-          if (this.spitterWings && e.kind === 'spitter') {
-            const flap = this.reduced ? 0 : Math.sin(t * 26 + e.id) * .18;
-            part(this.spitterWings, wingCount++, side * .32, 1.12 + flap, .37,
-              .86, 1, 1.7 + flap, -side * (.59 + flap + charge * .18));
-          }
+
         }
       }
       count++;
@@ -899,23 +1613,13 @@ export class SurvivalWorld {
         this.instance(this.bossParts, bossCount, e.x + Math.sin(angle) * distance, jaw ? .35 : r * (.7 + (bossPhase === 2 ? .1 : 0)), e.z + Math.cos(angle) * distance, r * (jaw ? .18 : .38) * phasePulse, r * .3 * phasePulse, r * (jaw ? .85 : .5), angle);
         this.bossParts.setColorAt(bossCount++, this.color.setHex(e.warning > 0 ? 0xffc36b : bossPhase === 2 ? (e.kind === 'sovereign' ? 0xff3d82 : jaw ? 0xff704f : 0xb9d94a) : e.kind === 'sovereign' ? 0xbb668b : jaw ? 0xd5bc7c : 0x769b43));
       }
-      if (attackWindup) {
-        const warningWidth = e.kind === 'sovereign' ? 2.4 : e.kind === 'maw' ? 1.35 : .72;
-        const warningLength = e.kind === 'stalker' || e.kind === 'maw' ? 5.4 : 7.2;
-        this.instance(this.warnings, wc++, e.x, .075, e.z, warningWidth, 1, warningLength, a);
-      }
-      if (e.hitFlash > 0) {
-        const pieces = this.reduced ? 2 : 4;
-        const progress = 1 - Math.min(1, e.hitFlash / .12);
-        for (let j = 0; j < pieces; j++) {
-          const sparkAngle = e.id * 1.91 + j * Math.PI * 2 / pieces;
-          const distance = .16 + progress * (.42 + j * .08);
-          this.instance(this.impactSparks, impactCount, e.x + Math.cos(sparkAngle) * distance, .4 + Math.sin(progress * Math.PI) * .5,
-            e.z + Math.sin(sparkAngle) * distance, .055, .055, .18 + progress * .12, sparkAngle);
-          this.impactSparks.setColorAt(impactCount++, this.color.setHex(j % 2 ? 0xffb547 : 0xffffd2));
-        }
-      }
     }
+    if (this.burrowWarning) {
+      this.finish(this.burrowWarning.field, burrowCount);
+      this.finish(this.burrowWarning.ring, burrowCount);
+      this.finish(this.burrowWarning.icon, burrowCount);
+    }
+    this.finish(this.insectPaths, pathCount, true); this.finish(this.insectMarkers, markerCount, true);
     this.finish(this.body, count, true); this.finish(this.heads, count, true); this.finish(this.cores, count, true); this.finish(this.fangs, fangCount); this.finish(this.legs, lc); this.finish(this.plates, pc, true); this.finish(this.warnings, wc);
     this.finish(this.bossParts, bossCount, true); this.finish(this.thoraxes, count, true); this.finish(this.feelers, fc); this.finish(this.eyes, ec, true); this.finish(this.elytra, shellCount, true); this.finish(this.spines, spineCount, true); this.finish(this.sacs, sacCount, true);
     this.finish(this.enemyShadows, shadowCount);
@@ -930,7 +1634,7 @@ export class SurvivalWorld {
       this.reticles.setColorAt(rc++, this.color.setHex(p.id === 0 ? 0x59eaff : 0xffce70));
     }
     this.finish(this.reticles, rc, true);
-    let lines = 0, bc = 0;
+    let lines = 0, bc = 0, acidCount = 0;
     const attr = this.trails.geometry.getAttribute('position') as THREE.BufferAttribute;
     const trailColors = this.trails.geometry.getAttribute('color') as THREE.BufferAttribute;
     const segment = (x1: number, y1: number, z1: number, x2: number, y2: number, z2: number, color: number) => {
@@ -938,13 +1642,40 @@ export class SurvivalWorld {
       attr.setXYZ(lines, x1, y1, z1); trailColors.setXYZ(lines++, paint.r, paint.g, paint.b);
       attr.setXYZ(lines, x2, y2, z2); trailColors.setXYZ(lines++, paint.r, paint.g, paint.b);
     };
+    if (this.industrialArtReady) {
+      const currentIds = new Set<number>();
+      for (const event of s.events) {
+        if (event.kind !== 'shot' || event.playerId === undefined || event.angle === undefined) continue;
+        currentIds.add(event.id);
+        const barrel = this.barrelPoints[event.playerId];
+        if (event.age < .12 && barrel && !this.shotOrigins.has(event.id)) this.shotOrigins.set(event.id, {
+          x: barrel.x, y: barrel.y, z: barrel.z,
+          dx: barrel.x - event.x - Math.cos(event.angle) * .9,
+          dz: barrel.z - event.z - Math.sin(event.angle) * .9,
+        });
+      }
+      for (const id of this.shotOrigins.keys()) if (!currentIds.has(id)) this.shotOrigins.delete(id);
+    }
     for (const b of s.projectiles) {
-      const width = b.hostile ? .22 : .09;
-      const trailColor = b.hostile ? 0x8cff36 : b.weapon === 'rail' ? 0x55eeff : b.weapon === 'cascade' ? 0xff8833 : 0xffdda0;
-      this.instance(this.bullets, bc, b.x, .65, b.z, width, .1, arcade ? (b.hostile ? .38 : .29) : width,
+      if (b.hostile && this.acidDrops) {
+        const travel = Math.max(0, 5 - b.life) * Math.hypot(b.vx, b.vz);
+        // Avoid drawing the tail before fluid has left the insect.
+        const length = Math.min(2.25, .62 + travel);
+        this.instance(this.acidDrops, acidCount++, b.x, .62, b.z, 1.1, 1, length, Math.atan2(b.vx, b.vz));
+        continue;
+      }
+      const origin = b.shotId === undefined ? undefined : this.shotOrigins.get(b.shotId);
+      const age = origin ? Math.max(0, WEAPONS[b.weapon].life - b.life) : 0;
+      const blend = 1 - THREE.MathUtils.smoothstep(age, .075, .24);
+      const x = b.x + (origin?.dx ?? 0) * blend, z = b.z + (origin?.dz ?? 0) * blend;
+      const y = origin ? origin.y : this.industrialArtReady && !b.hostile ? 1.45 : .65;
+      const width = b.hostile ? .22 : arcade ? .12 : .09;
+      const trailColor = b.hostile ? 0x8cff36 : b.weapon === 'rail' ? 0x55eeff : b.weapon === 'cascade' ? 0xff8833 : arcade ? 0xffe29c : 0xffdda0;
+      this.instance(this.bullets, bc, x, y, z, width, .1, arcade ? (b.hostile ? .38 : .39) : width,
         arcade ? Math.atan2(b.vx, b.vz) : 0);
       this.bullets.setColorAt(bc++, this.color.setHex(trailColor));
-      segment(b.x, .65, b.z, b.x - b.vx * .025, .65, b.z - b.vz * .025, trailColor);
+      if (origin && age <= .06) segment(x, y, z, origin.x, origin.y, origin.z, trailColor);
+      else segment(x, y, z, x - b.vx * .016, y, z - b.vz * .016, trailColor);
     }
     for (const p of s.players) {
       // Arcade assisted aiming already has a target ring; keep the line for manual aiming.
@@ -952,12 +1683,50 @@ export class SurvivalWorld {
       segment(p.x, .15, p.z, p.x + Math.cos(p.fireAngle) * 2.7, .15, p.z + Math.sin(p.fireAngle) * 2.7, p.id === 0 ? 0x78e8ff : 0xffce7a);
     }
     attr.needsUpdate = true; trailColors.needsUpdate = true; this.trails.geometry.setDrawRange(0, lines); this.finish(this.bullets, bc, true);
-    let ic = 0, genericc = 0, medc = 0, armorc = 0, ammoc = 0, grenadec = 0;
+    if (this.acidDrops) this.finish(this.acidDrops, acidCount);
+    let ic = 0, genericc = 0, medc = 0, armorc = 0, ammoc = 0, grenadec = 0, detailCount = 0;
     for (const item of s.pickups) {
       const color = item.kind === 'medkit' ? 0xd69aff : item.kind === 'ammo' ? 0xffb84f : item.kind === 'shield' ? 0x61d9ff : item.kind === 'grenade' ? 0xff7b3c : 0xe8d14b;
       if (this.supplyRings) {
         this.instance(this.supplyRings, ic, item.x, .045, item.z, .63, .63, 1, 0, -Math.PI / 2);
         this.supplyRings.setColorAt(ic, this.color.setHex(color));
+      }
+      if (arcade) {
+        const { x, z } = item;
+        const detail = (dx: number, y: number, dz: number, width: number, height: number, depth: number, tint: number) => {
+          this.instance(this.crosses, detailCount, x + dx, y, z + dz, width, height, depth);
+          this.crosses.setColorAt(detailCount++, this.color.setHex(tint));
+        };
+        switch (item.kind) {
+          case 'medkit':
+            this.instance(this.dropMedkits, medc++, x, .26, z, .76, .28, .59);
+            detail(0, .115, 0, .82, .14, .64, 0x493143);
+            detail(0, .413, 0, .125, .03, .385, 0xda4d43);
+            detail(0, .415, 0, .385, .03, .125, 0xda4d43);
+            break;
+          case 'ammo':
+            this.instance(this.dropAmmo, ammoc++, x, .15, z, .83, .22, .56);
+            for (const offset of [-.25, 0, .25]) detail(offset, .37, 0, .13, .24, .37, 0xffd779);
+            break;
+          case 'shield':
+            this.instance(this.dropArmor, armorc++, x, .37, z, .5, .65, .5);
+            detail(0, .094, 0, .55, .13, .54, 0x294359);
+            detail(0, .69, 0, .36, .09, .36, 0xb7f5ff);
+            detail(0, .44, .244, .16, .22, .05, 0xe1ffff);
+            break;
+          case 'grenade':
+            this.instance(this.dropGrenades, grenadec++, x, .27, z, .24, .25, .24);
+            detail(0, .46, 0, .22, .11, .18, 0x49343e);
+            detail(.12, .54, 0, .25, .07, .09, 0xffbe75);
+            break;
+          default:
+            this.instance(this.items, genericc, x, .19, z, .63, .28, .63);
+            this.items.setColorAt(genericc++, this.color.setHex(color));
+            detail(0, .35, 0, .38, .075, .38, 0x48354b);
+            detail(0, .4, 0, .18, .04, .27, 0xffdb7b);
+        }
+        ic++;
+        continue;
       }
       if (item.kind === 'medkit') {
         this.instance(this.dropMedkits, medc++, item.x, .42, item.z, .72, .3, .46, .2);
@@ -986,7 +1755,7 @@ export class SurvivalWorld {
       ic++;
     }
     if (this.supplyRings) this.finish(this.supplyRings, ic, true);
-    this.finish(this.items, genericc, true); this.finish(this.dropMedkits, medc); this.finish(this.dropArmor, armorc); this.finish(this.dropAmmo, ammoc); this.finish(this.dropGrenades, grenadec); this.finish(this.crosses, ic * 2);
+    this.finish(this.items, genericc, true); this.finish(this.dropMedkits, medc); this.finish(this.dropArmor, armorc); this.finish(this.dropAmmo, ammoc); this.finish(this.dropGrenades, grenadec); this.finish(this.crosses, arcade ? detailCount : ic * 2, true);
     let fragmentCount = 0;
     let blastCount = 0; const firing = [false, false], flaming = [false, false];
     for (const event of s.events) {
@@ -1023,42 +1792,90 @@ export class SurvivalWorld {
     this.finish(this.fragments, fragmentCount, true);
     this.corpses = this.corpses.filter(c => t - c.born < 18).slice(-80);
     this.corpses.forEach((c, i) => this.instance(this.stains, i, c.x, .018 + i * .0001, c.z, .8, 1, .8, 0, -Math.PI / 2)); this.finish(this.stains, this.remains ? this.corpses.length : 0); this.finish(this.blasts, blastCount);
+    let puffCount = 0;
     for (const [i, p] of s.players.entries()) {
       const view = this.marineViews[i];
       const muzzleReach = { machinegun: 1.55, shotgun: 1.48, flame: 1.32, cascade: 1.56, rail: 1.78 }[p.equipped];
-      const muzzleColor = p.equipped === 'rail' ? 0x72f5ff : p.equipped === 'cascade' || p.equipped === 'flame' ? 0xff8c38 : 0xffdc84;
-      const worldReach = muzzleReach * (arcade ? 1.24 : 1.15);
+      const shot = s.events.find(e => e.playerId === p.id && e.kind === 'shot' && e.age < .06);
+      const firedWeapon = shot?.weapon ?? p.equipped;
+      const muzzleColor = firedWeapon === 'rail' ? 0x72f5ff : firedWeapon === 'cascade' || firedWeapon === 'flame' ? 0xff8c38 : 0xffdc84;
+      const worldReach = this.industrialArtReady ? .91 : muzzleReach * 1.15;
       view.flash.color.setHex(muzzleColor);
-      view.flash.position.set(p.x + Math.cos(p.fireAngle) * worldReach, view.armor ? 1.58 : 1.25, p.z + Math.sin(p.fireAngle) * worldReach);
-      view.flash.intensity = p.health <= 0 ? 0 : firing[i] ? 18 : flaming[i] ? 28 : 0;
+      const barrel = this.barrelPoints[i];
+      const flashHeight = this.industrialArtReady ? barrel.y : view.armor ? 1.58 : 1.25;
+      view.flash.position.set(p.x + Math.cos(p.fireAngle) * worldReach, flashHeight, p.z + Math.sin(p.fireAngle) * worldReach);
+      if (this.industrialArtReady) view.flash.position.copy(barrel);
+      const flashFade = shot ? Math.max(0, 1 - shot.age / .066) : 0;
+      const emitting = p.health > 0 && p.equipped === 'flame' && flaming[i];
+      view.flash.intensity = p.health <= 0 ? 0 : firing[i] ? 12 * flashFade : emitting ? 11 : 0;
       if (view.muzzle) {
         view.muzzle.visible = p.health > 0 && firing[i];
-        view.muzzle.position.set(.13, view.armor ? 1.28 : .93, muzzleReach);
-        view.muzzle.scale.set(.23, .23, p.equipped === 'shotgun' ? .72 : p.equipped === 'rail' ? .82 : .55);
-        const material = view.muzzle.material;
-        if (material instanceof THREE.MeshBasicMaterial) material.color.setHex(muzzleColor);
+        if (this.industrialArtReady) {
+          const angle = shot?.angle ?? p.fireAngle;
+          view.muzzle.position.copy(barrel);
+          view.muzzle.quaternion.copy(this.cameras[i].quaternion);
+          view.muzzle.rotateZ(this.paintedMarine ? this.barrelAngles[i]
+            : Math.atan2(-Math.sin(angle) * this.groundProjection, Math.cos(angle)));
+          view.muzzle.renderOrder = this.spriteDepth(p.z, 3);
+          const streak = firedWeapon === 'shotgun' ? .94 : firedWeapon === 'rail' ? 1.1 : .96;
+          view.muzzle.scale.set(streak * (.83 + flashFade * .24), firedWeapon === 'shotgun' ? .87 : .74, 1);
+          view.muzzle.material.opacity = .38 + flashFade * .62;
+          view.muzzle.material.color.setHex(firedWeapon === 'rail' ? 0xb9ebff : 0xffffff);
+        } else {
+          view.muzzle.position.set(.13, view.armor ? 1.28 : .93, muzzleReach);
+          view.muzzle.scale.set(.23, .23, firedWeapon === 'shotgun' ? .72 : firedWeapon === 'rail' ? .82 : .55);
+          view.muzzle.material.color.setHex(muzzleColor);
+        }
       }
-      view.flame.visible = p.health > 0 && flaming[i];
-      const flamePulse = 1 + (this.reduced ? 0 : Math.sin(t * 38 + i * 2.1) * .12);
-      const flameReach = 2.7 + (this.reduced ? 0 : Math.sin(t * 31 + i) * .14);
-      view.flame.scale.set(.82 * flamePulse, .9 + flamePulse * .18, .82 * flamePulse);
-      view.flame.position.set(p.x + Math.cos(p.fireAngle) * flameReach, .7 + (this.reduced ? 0 : Math.sin(t * 42 + i) * .05), p.z + Math.sin(p.fireAngle) * flameReach);
-      view.flame.quaternion.setFromUnitVectors(this.up, this.flameAxis.set(-Math.cos(p.fireAngle), 0, -Math.sin(p.fireAngle)));
-      if (!this.reduced && flaming[i]) view.flame.rotateZ(Math.sin(t * 29 + i) * .08);
-      if (flaming[i] && !this.reduced) view.flame.children.forEach((layer, layerIndex) => {
-        const phase = t * (18 + layerIndex * 7) + i * 2.4;
-        layer.rotation.y = Math.sin(phase) * (.18 + layerIndex * .04);
-        layer.rotation.x = Math.cos(phase * .73) * (.08 + layerIndex * .025);
-        layer.scale.set(1 + Math.sin(phase * 1.17) * .1, 1 + Math.cos(phase) * .12, 1 + Math.sin(phase * .81) * .08);
-      });
+      if (emitting) {
+        const cos = Math.cos(p.fireAngle), sin = Math.sin(p.fireAngle);
+        const originX = this.industrialArtReady ? barrel.x : p.x + cos * .91;
+        const originZ = this.industrialArtReady ? barrel.z : p.z + sin * .91;
+        const height = this.industrialArtReady ? barrel.y : flashHeight;
+        const block = firstBlockTime(p.x, p.z, p.x + cos * 6, p.z + sin * 6, 0,
+          this.arena.halfExtent, this.arena.obstacles);
+        const nozzleOffset = (originX - p.x) * cos + (originZ - p.z) * sin;
+        const reach = Math.max(0, Math.min(1, block) * 6 - Math.max(0, nozzleOffset));
+        const clock = this.reduced ? 0 : t;
+        const camera = this.cameras[i];
+        const direction = Math.atan2(-sin * this.groundProjection, cos);
+        const barrelAngle = this.industrialArtReady ? this.barrelAngles[i] : direction;
+        const delta = barrelAngle - direction;
+        const turn = Math.atan2(Math.sin(delta), Math.cos(delta));
+        const projection = Math.hypot(cos, sin * this.groundProjection);
+        const bendX = (Math.cos(barrelAngle) - Math.cos(direction)) * projection;
+        const bendY = (Math.sin(barrelAngle) - Math.sin(direction)) * projection;
+        const basis = camera.matrixWorld.elements;
+        // Staggered puffs travel away from the nozzle and thin at the tip.
+        const pieces = this.reduced ? 9 : 14;
+        for (let j = 0; j < pieces && reach > .18; j++) {
+          const phase = (clock * 3.6 + j / pieces) % 1;
+          const distance = reach * (.035 + phase * .9);
+          const opening = THREE.MathUtils.smoothstep(distance, .18, 1.45);
+          const lead = distance * (1 - opening);
+          const spread = Math.sin(j * 2.39996 + clock * 14) * phase * .65 * opening;
+          const taper = 1 - THREE.MathUtils.smoothstep(phase, .69, 1) * .65;
+          const width = (.39 + phase * .81) * taper * Math.min(1, reach / 1.2);
+          this.dummy.position.set(originX + cos * distance - sin * spread + (basis[0] * bendX + basis[4] * bendY) * lead,
+            height + phase * .22 * opening + (basis[1] * bendX + basis[5] * bendY) * lead,
+            originZ + sin * distance + cos * spread + (basis[2] * bendX + basis[6] * bendY) * lead);
+          this.dummy.quaternion.copy(camera.quaternion);
+          this.dummy.rotateZ(direction + turn * (1 - opening) + Math.sin(j * 2.7) * .3 * opening);
+          this.dummy.scale.set(width * (1.93 - .53 * phase), width, 1);
+          this.dummy.updateMatrix();
+          this.flamePuffs.setMatrixAt(puffCount, this.dummy.matrix);
+          this.flamePuffs.setColorAt(puffCount++, this.color.setHex(phase < .19 ? 0xffca6b : phase < .58 ? 0xff852d : 0xe04722));
+        }
+      }
       view.shock.visible = p.health > 0 && p.shockAge >= 0; view.shock.position.set(p.shockOrigin.x, .1, p.shockOrigin.z); view.shock.scale.setScalar(Math.max(.01, s.shockRadiusFor(p)));
     }
-
+    this.finish(this.flamePuffs, puffCount, true);
   }
   private finish(pool: THREE.InstancedMesh, count: number, colors = false) { pool.count = count; pool.instanceMatrix.needsUpdate = true; if (colors && pool.instanceColor) pool.instanceColor.needsUpdate = true; }
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
+    this.colonyLighting?.dispose();
     this.scene.traverse(node => { if (node instanceof THREE.InstancedMesh) node.dispose(); });
     this.geometries.forEach(g => g.dispose()); this.materials.forEach(m => m.dispose()); this.textures.forEach(t => this.releaseTexture(t)); this.scene.clear();
   }

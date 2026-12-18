@@ -4,6 +4,10 @@ export type ArenaDefinition = Readonly<{
   id: 'legacy' | 'colony'; halfExtent: number; floorSize: number; wall: number; wallThickness: number; spawnRadius: number;
   obstacles: readonly Readonly<{ x: number; z: number; radius: number; kind?: CoverKind }>[];
 }>;
+/** Front edge shared by the prop artwork, its shadow and its painted mount. */
+export function colonyPropFootZ({ z, radius, kind }: ArenaDefinition['obstacles'][number]) {
+  return z + radius * (kind === 'reactor' ? 1.3 : 1.08);
+}
 const obstacles = Object.freeze([
   { x: -11, z: -8, radius: 1.7 }, { x: 10, z: -10, radius: 1.5 },
   { x: -12, z: 10, radius: 1.6 }, { x: 12, z: 9, radius: 1.5 },

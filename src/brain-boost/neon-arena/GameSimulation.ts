@@ -2,10 +2,13 @@ import { LEGACY_ARENA, type ArenaDefinition } from './ArenaDefinition.ts';
 import { BOSSES, WEAPONS, bossForWave, firstBlockTime, isBossWave, nextBossEncounter, normalizeProgress, segmentCircleEntry, supplyForRoll, type PickupKind, type Progress, type WeaponId } from './SurvivalRules.ts';
 import { interceptAngle, selectAimTarget, type AimMode } from './AimAssist.ts';
 export type Phase = 'LOADING' | 'READY' | 'PLAYING' | 'PAUSED' | 'WAVE_TRANSITION' | 'GAME_OVER' | 'ERROR' | 'DISPOSED';
-export type EnemyKind = 'skitter' | 'carapace' | 'spitter' | 'stalker' | 'brood' | 'maw' | 'sovereign';
-export type Enemy = { id: number; kind: EnemyKind; x: number; z: number; hp: number; maxHp: number; radius: number; speed: number; damage: number; value: number; age: number; state: 'SPAWNING' | 'ADVANCING' | 'DYING' | 'REMOVED'; boss: boolean; attackClock: number; warning: number; aimX: number; aimZ: number; burn: number; burnClock: number; vx: number; vz: number; hitFlash: number };
+export type EnemyKind = 'skitter' | 'carapace' | 'spitter' | 'stalker' | 'burrower' | 'carrier' | 'weaver' | 'brood' | 'maw' | 'sovereign';
+export type InsectPattern = { x: number; z: number; endX: number; endZ: number };
+export const BURROW_RADIUS = 1.3;
+export const WEB_RADIUS = .38;
+export type Enemy = { id: number; kind: EnemyKind; x: number; z: number; hp: number; maxHp: number; radius: number; speed: number; damage: number; value: number; age: number; state: 'SPAWNING' | 'ADVANCING' | 'DYING' | 'REMOVED'; boss: boolean; attackClock: number; warning: number; aimX: number; aimZ: number; burn: number; burnClock: number; vx: number; vz: number; hitFlash: number; pattern?: InsectPattern; escorted?: boolean };
 export type CombatEvent = { id: number; kind: 'shot' | 'flame' | 'kill' | 'impact' | 'shock' | 'explosion' | 'pickup' | 'unlock' | 'revive' | 'boss' | 'creature'; x: number; z: number; angle?: number; age: number; weapon?: WeaponId; playerId?: number; creature?: EnemyKind };
-export type Projectile = { id: number; x: number; z: number; vx: number; vz: number; life: number; damage: number; radius: number; weapon: WeaponId; hostile: boolean; hits: Set<number>; remaining: number; playerId?: number };
+export type Projectile = { id: number; x: number; z: number; vx: number; vz: number; life: number; damage: number; radius: number; weapon: WeaponId; hostile: boolean; hits: Set<number>; remaining: number; playerId?: number; shotId?: number };
 export type Pickup = { id: number; kind: PickupKind; x: number; z: number; life: number };
 export const CONFIG = Object.freeze({ step: 1 / 60, maxSteps: 6, maxDelta: .1, arena: LEGACY_ARENA.halfExtent, maxEnemies: 240, maxProjectiles: 320, maxEvents: 100, maxPickups: 18, health: 100, shockCooldown: 12, shockRadius: 8, shockDuration: .5, playerSpeed: 7.5 });
 export function createMarine(id: number, count = 1) {
@@ -24,6 +27,9 @@ const stats = {
   carapace: { hp: 125, radius: .9, speed: 1.25, damage: 17, value: 35 },
   spitter: { hp: 55, radius: .65, speed: 1.7, damage: 10, value: 25 },
   stalker: { hp: 48, radius: .55, speed: 3, damage: 13, value: 25 },
+  burrower: { hp: 48, radius: .53, speed: 2.25, damage: 11, value: 35 },
+  carrier: { hp: 95, radius: .85, speed: 1.35, damage: 13, value: 45 },
+  weaver: { hp: 45, radius: .62, speed: 1.85, damage: 10, value: 35 },
   brood: { hp: 700, radius: 1.8, speed: 1.2, damage: 15, value: 500 },
   maw: { hp: 1350, radius: 2, speed: 1.4, damage: 20, value: 900 },
   sovereign: { hp: 1900, radius: 1.7, speed: 1.5, damage: 18, value: 1400 },
@@ -118,7 +124,10 @@ export class GameSimulation {
   }
   private random() { this.seed = (Math.imul(1664525, this.seed) + 1013904223) >>> 0; return this.seed / 4294967296; }
   private emit(kind: CombatEvent['kind'], x: number, z: number, weapon?: WeaponId, angle?: number, playerId?: number, creature?: EnemyKind) {
-    if (this.events.length >= CONFIG.maxEvents) this.events.shift(); this.events.push({ id: this.nextId++, kind, x, z, age: 0, weapon, angle, playerId, creature });
+    const id = this.nextId++;
+    if (this.events.length >= CONFIG.maxEvents) this.events.shift();
+    this.events.push({ id, kind, x, z, age: 0, weapon, angle, playerId, creature });
+    return id;
   }
   private unlock(id: WeaponId, boss?: string) {
     let changed = false;
@@ -187,10 +196,10 @@ export class GameSimulation {
     const selected = kind ?? (this.wave >= 4 && this.spawned % 8 === 6 ? 'stalker' : this.wave >= 3 && this.spawned % 6 === 3 ? 'spitter' : this.wave >= 2 && this.spawned % 5 === 4 ? 'carapace' : 'skitter');
     const e = createEnemy(selected, this.nextId++, x, z, this.wave); if (e.boss && this.players.length === 2) e.hp = e.maxHp = e.maxHp * 1.5; e.state = 'SPAWNING'; this.enemies.push(e); if (e.boss) this.emit('boss', e.x, e.z, undefined, undefined, undefined, e.kind); return true;
   }
-  private projectile(x: number, z: number, angle: number, weapon: WeaponId, hostile = false, damage?: number, playerId?: number) {
+  private projectile(x: number, z: number, angle: number, weapon: WeaponId, hostile = false, damage?: number, playerId?: number, shotId?: number) {
     if (this.projectiles.length >= CONFIG.maxProjectiles) return;
     const w = WEAPONS[weapon], speed = hostile ? 7 : w.speed;
-    this.projectiles.push({ id: this.nextId++, x, z, vx: Math.cos(angle) * speed, vz: Math.sin(angle) * speed, life: hostile ? 5 : w.life, damage: damage ?? w.damage, radius: hostile ? .25 : .12, weapon, hostile, hits: new Set(), remaining: w.pierce, playerId });
+    this.projectiles.push({ id: this.nextId++, x, z, vx: Math.cos(angle) * speed, vz: Math.sin(angle) * speed, life: hostile ? 5 : w.life, damage: damage ?? w.damage, radius: hostile ? .25 : .12, weapon, hostile, hits: new Set(), remaining: w.pierce, playerId, shotId });
   }
   private fire(p: Marine) {
     const id = p.equipped, w = WEAPONS[id];
@@ -198,7 +207,8 @@ export class GameSimulation {
     if (id !== 'machinegun' && p.ammo[id] <= 0) { p.equipped = 'machinegun'; return; }
     if (id !== 'machinegun') p.ammo[id]--;
     p.cooldowns[id] = w.interval * (p.haste > 0 ? .65 : 1);
-    const a = p.fireAngle; this.emit(id === 'flame' ? 'flame' : 'shot', p.x, p.z, id, a, p.id);
+    const a = p.fireAngle;
+    const shotId = this.emit(id === 'flame' ? 'flame' : 'shot', p.x, p.z, id, a, p.id);
     if (id === 'flame') {
       for (const e of this.grid.near(p.x, p.z, 7)) {
         const dx = e.x - p.x, dz = e.z - p.z, d = Math.hypot(dx, dz);
@@ -206,7 +216,7 @@ export class GameSimulation {
       }
     } else for (let i = 0; i < w.pellets; i++) {
       const spread = id === 'shotgun' ? (i / (w.pellets - 1) - .5) * w.spread * 2 : (this.random() - .5) * w.spread;
-      this.projectile(p.x + Math.cos(a) * .9, p.z + Math.sin(a) * .9, a + spread, id, false, undefined, p.id);
+      this.projectile(p.x + Math.cos(a) * .9, p.z + Math.sin(a) * .9, a + spread, id, false, undefined, p.id, shotId);
     }
   }
   private resolveObstacles(entity: { x: number; z: number }, radius: number) {

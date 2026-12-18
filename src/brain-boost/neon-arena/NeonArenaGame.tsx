@@ -91,7 +91,7 @@ export default function NeonArenaGame({ onExit }: { onExit: () => void }) {
         onProgress: p => { const merged = saveProgress(p, storage()); progressRef.current = merged; setProgress(merged); },
         onCue: e => {
           if (e.kind === 'shot' || e.kind === 'flame') playNeonSurvivalSfx(e.weapon || 'machinegun');
-          if (e.creature && ['kill', 'creature', 'boss'].includes(e.kind)) playNeonCreatureSfx(e.creature, e.kind === 'kill' ? 'death' : e.kind === 'boss' ? 'boss' : 'attack');
+          if (e.creature && ['kill', 'creature', 'boss'].includes(e.kind)) playNeonCreatureSfx(e.creature === 'burrower' ? 'skitter' : e.creature === 'carrier' ? 'carapace' : e.creature === 'weaver' ? 'spitter' : e.creature, e.kind === 'kill' ? 'death' : e.kind === 'boss' ? 'boss' : 'attack');
           if (e.kind === 'boss' && e.creature && e.creature in BOSSES) setNotice(`JEFE ENTRANTE · ${BOSSES[e.creature as keyof typeof BOSSES].name}`);
           if (e.kind === 'pickup') playNeonSurvivalSfx('pickup'); if (e.kind === 'impact') playNeonSurvivalSfx('impact');
           if (e.kind === 'shock') playBrainBoostSfx('neon-arena', 'advance');

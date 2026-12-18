@@ -5,4 +5,4 @@ export const COLONY_SECTORS = [
   { name: 'Núcleo en Penumbra', condition: 'Solo quedan encendidas las líneas de emergencia' },
 ] as const;
 
-export const COLONY_REACTOR_COLORS = ['#65eadf', '#a8d86c', '#e67dc0', '#79d7ef'] as const;
+export const COLONY_REACTOR_COLORS = ['#9cff8e', '#ffb24c', '#9cff8e', '#ffb24c'] as const;
